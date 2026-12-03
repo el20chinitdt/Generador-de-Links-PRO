@@ -75,7 +75,6 @@
         const rkBytes = b64ToU8(CFG.rk);
         const rkHmac = await crypto.subtle.importKey('raw', rkBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 
-        // Calcular nombre opaco del .bin y magic del epoch
         const binHash = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`bin:${slug}`)));
         const binId = u8ToHex(binHash.slice(0, 16));
         const expectedMagic = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`magic:${CFG.ep}`))).slice(0, 4);
@@ -94,7 +93,6 @@
         const iv = buf.slice(20, 32);
         const cipher = buf.slice(32);
 
-        // Derivar subllave única del .bin y descifrar con AAD
         const perBinRaw = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, concatU8(enc.encode(`${slug}|`), binNonce)));
         const aesKey = await crypto.subtle.importKey('raw', perBinRaw, 'AES-GCM', false, ['decrypt']);
         const plain = new Uint8Array(await crypto.subtle.decrypt(
@@ -103,7 +101,6 @@
           cipher
         ));
 
-        // Leer header binario
         const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
         const exp = view.getUint32(0, false) * 4294967296 + view.getUint32(4, false);
         const allowDirect = (plain[8] & 1) === 1;
