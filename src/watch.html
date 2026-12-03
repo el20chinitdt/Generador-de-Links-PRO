@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Reproductor</title>
+  <style>
+    *{box-sizing:border-box!important}
+    html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;color:#fff;font-family:sans-serif}
+    iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}
+    .msg{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:#0b0f17}
+    .msg h3{margin:0 0 8px;color:#ff5c7c;font-size:17px}
+    .msg p{margin:0;color:#8a99ad;font-size:13px;max-width:380px}
+  </style>
+</head>
+<body>
+  <script>
+    (async () => {
+      const CFG = /*__CHINI_CONFIG__*/null || { rk:'', ep:'', exp:0, allowedDomains:[], blockDirect:true };
+
+      function showBlock(title, text) {
+        document.body.innerHTML = '';
+        const box = document.createElement('div'); box.className = 'msg';
+        const h = document.createElement('h3'); h.textContent = title;
+        const p = document.createElement('p'); p.textContent = text;
+        box.append(h, p);
+        document.body.appendChild(box);
+      }
+
+      const b64ToU8 = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return u; };
+      const u8ToHex = u => Array.from(u, b => b.toString(16).padStart(2, '0')).join('');
+      const concatU8 = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a, 0); o.set(b, a.length); return o; };
+
+      function hostAllowed(host, allowed) {
+        if (!host) return false;
+        host = host.toLowerCase();
+        if (location.hostname && host === location.hostname.toLowerCase()) return true;
+        return allowed.some(d => host === d || host.endsWith('.' + d));
+      }
+
+      function checkOrigin(allowedList, allowDirect) {
+        const isEmbedded = window.self !== window.top;
+        if (!isEmbedded && !allowDirect) {
+          return { ok: false, reason: 'Este canal solo se reproduce dentro del sitio autorizado.' };
+        }
+        if (isEmbedded && allowedList && allowedList.length > 0) {
+          if (location.ancestorOrigins && location.ancestorOrigins.length > 0) {
+            for (let i = 0; i < location.ancestorOrigins.length; i++) {
+              try {
+                const h = new URL(location.ancestorOrigins[i]).hostname;
+                if (!hostAllowed(h, allowedList)) return { ok: false, reason: 'Dominio no autorizado.' };
+              } catch { return { ok: false, reason: 'Origen inválido.' }; }
+            }
+          } else {
+            if (!document.referrer) return { ok: false, reason: 'No se pudo verificar el dominio.' };
+            try {
+              const h = new URL(document.referrer).hostname;
+              if (!hostAllowed(h, allowedList)) return { ok: false, reason: 'Dominio no autorizado.' };
+            } catch { return { ok: false, reason: 'Referrer inválido.' }; }
+          }
+        }
+        return { ok: true };
+      }
+
+      const preCheck = checkOrigin(CFG.allowedDomains, !CFG.blockDirect);
+      if (!preCheck.ok) return showBlock('Acceso restringido', preCheck.reason);
+
+      const sp = new URLSearchParams(location.search);
+      const slug = (sp.get('ch') || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!slug) return showBlock('Canal no especificado', 'Falta el parámetro ?ch=canal.');
+
+      try {
+        const enc = new TextEncoder();
+        const dec = new TextDecoder();
+        const rkBytes = b64ToU8(CFG.rk);
+        const rkHmac = await crypto.subtle.importKey('raw', rkBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+
+        // Calcular nombre opaco del .bin y magic del epoch
+        const binHash = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`bin:${slug}`)));
+        const binId = u8ToHex(binHash.slice(0, 16));
+        const expectedMagic = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`magic:${CFG.ep}`))).slice(0, 4);
+
+        const bust = Math.floor(Date.now() / 60000);
+        const resp = await fetch(`./bins/${binId}.bin?_=${bust}`, { cache: 'no-store' });
+        if (!resp.ok) throw new Error('Bin no encontrado');
+
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        if (buf.length < 48) throw new Error('Bin inválido');
+        for (let i = 0; i < 4; i++) {
+          if (buf[i] !== expectedMagic[i]) throw new Error('Rotación expirada');
+        }
+
+        const binNonce = buf.slice(4, 20);
+        const iv = buf.slice(20, 32);
+        const cipher = buf.slice(32);
+
+        // Derivar subllave única del .bin y descifrar con AAD
+        const perBinRaw = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, concatU8(enc.encode(`${slug}|`), binNonce)));
+        const aesKey = await crypto.subtle.importKey('raw', perBinRaw, 'AES-GCM', false, ['decrypt']);
+        const plain = new Uint8Array(await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: enc.encode(`${CFG.ep}|${slug}`) },
+          aesKey,
+          cipher
+        ));
+
+        // Leer header binario
+        const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
+        const exp = view.getUint32(0, false) * 4294967296 + view.getUint32(4, false);
+        const allowDirect = (plain[8] & 1) === 1;
+        const domainsLen = view.getUint16(9, false);
+        const codeLen = view.getUint32(11, false);
+
+        if (exp > 0 && Date.now() > exp) {
+          return showBlock('Señal vencida', 'La rotación de 4 horas expiró.');
+        }
+
+        const domains = JSON.parse(dec.decode(plain.slice(15, 15 + domainsLen)));
+        const rawCode = dec.decode(plain.slice(15 + domainsLen, 15 + domainsLen + codeLen));
+
+        const finalCheck = checkOrigin(domains, allowDirect);
+        if (!finalCheck.ok) return showBlock('Acceso restringido', finalCheck.reason);
+
+        const frame = document.createElement('iframe');
+        frame.setAttribute('allow', 'encrypted-media; autoplay; fullscreen; picture-in-picture');
+        frame.setAttribute('allowfullscreen', 'true');
+        frame.srcdoc = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
+        document.body.innerHTML = '';
+        document.body.appendChild(frame);
+      } catch {
+        showBlock('Canal no disponible', 'La llave rotó o el canal aún no se publicó.');
+      }
+    })();
+  </script>
+</body>
+</html>
