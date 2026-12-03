@@ -145,7 +145,11 @@
         const seg = location.pathname.split('/').filter(Boolean)[0];
         if (user && seg) ghRepo.value = `${user}/${seg}`;
       }
-      if (CFG.allowedDomains?.length) domList.value = CFG.allowedDomains.join(', ');
+      if (CFG.allowedDomains?.length) {
+        domList.value = CFG.allowedDomains.join(', ');
+      } else if (location.hostname) {
+        domList.value = location.hostname;
+      }
       document.getElementById('epoch-badge').textContent = `Epoch ${CFG.ep} · Key ${CFG.fp}`;
 
       function u8ToB64(u8) {
@@ -393,7 +397,6 @@
         }
       }
 
-      // --- Cifrado/Descifrado de vault.bin (ELCB + salt + iv + AES-256-GCM + AAD) ---
       async function encryptVaultBin(storeObj, secret) {
         const enc = new TextEncoder();
         const salt = crypto.getRandomValues(new Uint8Array(16));
