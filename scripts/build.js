@@ -21,6 +21,15 @@ function findFileInsensitive(targetName, optional = false) {
   throw new Error(`No se encontró ${targetName} ni en src/ ni en la raíz.`);
 }
 
+function normalizeDomain(d) {
+  return String(d || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split(':')[0];
+}
+
 const cfgPath = findFileInsensitive('config.yml', true);
 const cfg = cfgPath ? (yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {}) : {};
 const masterSecret = (process.env.MASTER_SECRET || '').trim();
@@ -45,9 +54,10 @@ function decryptVaultBin(buf, secret) {
   return JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
 }
 
-let store = { domains: cfg.defaults?.allowedDomains || [], channels: [] };
+let store = { domains: [], channels: [] };
 const vaultFile = path.join(rootDir, 'vault.bin');
-if (fs.existsSync(vaultFile)) {
+const hasVault = fs.existsSync(vaultFile);
+if (hasVault) {
   store = decryptVaultBin(fs.readFileSync(vaultFile), masterSecret);
 }
 
@@ -57,9 +67,16 @@ if (fs.existsSync(ownerFile)) {
   try { ownerPasskey = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); } catch {}
 }
 
-const allowedDomains = Array.isArray(store.domains)
-  ? store.domains
-  : (cfg.defaults?.allowedDomains || []);
+// Siempre prioriza los dominios guardados desde el panel en vault.bin
+const rawDomains = hasVault
+  ? (Array.isArray(store.domains) ? store.domains : [])
+  : (Array.isArray(cfg.defaults?.allowedDomains) ? cfg.defaults.allowedDomains : []);
+
+const allowedDomains = [...new Set(
+  rawDomains
+    .map(normalizeDomain)
+    .filter(d => d && d !== '*')
+)];
 
 const blockDirect = Boolean(cfg.defaults?.blockDirect ?? true);
 const rotationHours = Number(cfg.defaults?.rotationHours ?? 4);
@@ -186,10 +203,15 @@ indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(p
 fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml), 'utf8');
 
 const channels = Array.isArray(store.channels) ? store.channels : [];
-const targetDomains = allowedDomains.length > 0 ? allowedDomains : ['*'];
+// Nunca libera a '*' si no hay dominios configurados en el panel
+const targetDomains = [...allowedDomains];
 if (!blockDirect) targetDomains.push('__direct__');
 
 let count = 0;
+
+if (channels.length > 0 && targetDomains.length === 0) {
+  console.warn('AVISO: Hay canales en vault.bin pero no hay dominios permitidos cargados. No se generaron .bin abiertos.');
+}
 
 for (const ch of channels) {
   const safeSlug = String(ch.slug || '').replace(/[^a-zA-Z0-9_-]/g, '');
