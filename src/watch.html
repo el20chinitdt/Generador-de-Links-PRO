@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
   <title>Reproductor</title>
   <style>
     *{box-sizing:border-box!important}
@@ -51,8 +52,7 @@
           if (
             host === d ||
             host.endsWith('.' + d) ||
-            hostNoWww === dNoWww ||
-            hostNoWww.endsWith('.' + dNoWww)
+            hostNoWww === dNoWww
           ) {
             return d;
           }
@@ -61,7 +61,7 @@
       }
 
       function resolveAuthorizedContext(allowedList, allowDirect) {
-        if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        if (!location.hostname || (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1')) {
           return { ok: false, reason: 'Conexión insegura no permitida.' };
         }
 
@@ -113,14 +113,29 @@
         return { ok: true, boundDomain: bound };
       }
 
+      let rkBytes = null, perBinRaw = null, plain = null, buf = null, binNonce = null, iv = null, cipher = null;
+      const wipeMemory = () => {
+        CFG.rk = '';
+        if (rkBytes) rkBytes.fill(0);
+        if (perBinRaw) perBinRaw.fill(0);
+        if (plain) plain.fill(0);
+        if (buf) buf.fill(0);
+        if (binNonce) binNonce.fill(0);
+        if (iv) iv.fill(0);
+        if (cipher) cipher.fill(0);
+      };
+
       const preCheck = resolveAuthorizedContext(CFG.allowedDomains, !CFG.blockDirect);
-      if (!preCheck.ok) return showBlock('Acceso restringido', preCheck.reason);
+      if (!preCheck.ok) { wipeMemory(); return showBlock('Acceso restringido', preCheck.reason); }
+
+      if (CFG.exp > 0 && Date.now() > CFG.exp) {
+        wipeMemory();
+        return showBlock('Señal vencida', 'La rotación de 4 horas expiró.');
+      }
 
       const sp = new URLSearchParams(location.search);
       const slug = (sp.get('ch') || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      if (!slug) return showBlock('Canal no especificado', 'Falta el parámetro ?ch=canal.');
-
-      let rkBytes = null, perBinRaw = null, plain = null;
+      if (!slug) { wipeMemory(); return showBlock('Canal no especificado', 'Falta el parámetro ?ch=canal.'); }
 
       try {
         const enc = new TextEncoder();
@@ -138,15 +153,15 @@
         const resp = await fetch(`./bins/${binId}.bin?_=${bust}`, { cache: 'no-store' });
         if (!resp.ok) throw new Error('Bin no encontrado');
 
-        const buf = new Uint8Array(await resp.arrayBuffer());
+        buf = new Uint8Array(await resp.arrayBuffer());
         if (buf.length < 48) throw new Error('Bin inválido');
         for (let i = 0; i < 4; i++) {
           if (buf[i] !== expectedMagic[i]) throw new Error('Rotación expirada');
         }
 
-        const binNonce = buf.slice(4, 20);
-        const iv = buf.slice(20, 32);
-        const cipher = buf.slice(32);
+        binNonce = buf.slice(4, 20);
+        iv = buf.slice(20, 32);
+        cipher = buf.slice(32);
 
         perBinRaw = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, concatU8(enc.encode(`${slug}|${boundDomain}|`), binNonce)));
         const aesKey = await crypto.subtle.importKey('raw', perBinRaw, 'AES-GCM', false, ['decrypt']);
@@ -167,12 +182,21 @@
         }
 
         const domains = JSON.parse(dec.decode(plain.slice(15, 15 + domainsLen)));
-        const rawCode = dec.decode(plain.slice(15 + domainsLen, 15 + domainsLen + codeLen));
+        if (!Array.isArray(domains) || domains.length === 0) {
+          if (boundDomain !== '__direct__' || !allowDirect) {
+            return showBlock('Acceso restringido', 'Sin dominios autorizados en el binario.');
+          }
+        }
 
+        const rawCode = dec.decode(plain.slice(15 + domainsLen, 15 + domainsLen + codeLen));
         const finalCheck = resolveAuthorizedContext(domains, allowDirect);
-        if (!finalCheck.ok) return showBlock('Acceso restringido', finalCheck.reason);
+        if (!finalCheck.ok || finalCheck.boundDomain !== boundDomain) {
+          return showBlock('Acceso restringido', finalCheck.reason || 'Dominio inconsistente.');
+        }
 
         const innerHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
+
+        wipeMemory();
 
         document.body.innerHTML = '';
         const frame = document.createElement('iframe');
@@ -187,10 +211,7 @@
       } catch {
         showBlock('Canal no disponible', 'La llave rotó o el canal aún no se publicó.');
       } finally {
-        CFG.rk = '';
-        if (rkBytes) rkBytes.fill(0);
-        if (perBinRaw) perBinRaw.fill(0);
-        if (plain) plain.fill(0);
+        wipeMemory();
       }
     })();
   </script>
