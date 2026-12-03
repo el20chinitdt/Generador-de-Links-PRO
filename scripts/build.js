@@ -12,7 +12,9 @@ function findFileInsensitive(targetName, optional = false) {
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir)) {
-      if (entry.toLowerCase() === lower) return path.join(dir, entry);
+      if (entry.toLowerCase() === lower) {
+        return path.join(dir, entry);
+      }
     }
   }
   if (optional) return null;
@@ -49,14 +51,10 @@ if (fs.existsSync(vaultFile)) {
   store = decryptVaultBin(fs.readFileSync(vaultFile), masterSecret);
 }
 
-let ownerPasskeys = [];
+let ownerPasskey = null;
 const ownerFile = path.join(rootDir, 'owner-auth.json');
 if (fs.existsSync(ownerFile)) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
-    if (Array.isArray(parsed)) ownerPasskeys = parsed;
-    else if (parsed && parsed.id) ownerPasskeys = [{ label: 'Dueño', ...parsed }];
-  } catch {}
+  try { ownerPasskey = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); } catch {}
 }
 
 const allowedDomains = Array.isArray(store.domains)
@@ -97,6 +95,7 @@ function tokenizeOutgoingCode(rawHtml, epochKey, ep, exp, paramName) {
   );
 }
 
+// Empaqueta cada .bin atado criptográficamente al dominio permitido
 function buildDomainBoundBin(slug, boundDomain, rawCode, domains, allowDirect) {
   const binNonce = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
@@ -179,7 +178,7 @@ const panelConfig = {
   fp: keyFingerprint,
   exp: expiresAt,
   allowedDomains,
-  ownerPasskeys
+  ownerPasskey
 };
 
 let indexHtml = fs.readFileSync(findFileInsensitive('index.html'), 'utf8');
@@ -201,7 +200,14 @@ for (const ch of channels) {
     : String(ch.code);
 
   for (const dom of targetDomains) {
-    const binBuf = buildDomainBoundBin(safeSlug, dom, rawCode, allowedDomains, !blockDirect);
+    const binBuf = buildDomainBoundBin(
+      safeSlug,
+      dom,
+      rawCode,
+      allowedDomains,
+      !blockDirect
+    );
+
     const binId = crypto
       .createHmac('sha256', rotatingKey)
       .update(`bin:${safeSlug}|${dom}`)
@@ -213,4 +219,4 @@ for (const ch of channels) {
   }
 }
 
-console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${count} | Passkeys: ${ownerPasskeys.length}`);
+console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${count} | Dominios: ${allowedDomains.length}`);
