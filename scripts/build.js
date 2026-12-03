@@ -136,4 +136,125 @@ function buildDomainBoundBin(slug, boundDomain, rawCode, domains, allowDirect) {
   const headerLen = 15;
   const contentLen = headerLen + domainsBuf.length + codeBuf.length;
 
-  const blockSize = Math.max(512,
+  const blockSize = Math.max(512, Number(cfg.defaults?.binBlockSize ?? 2048));
+  const paddedLen = Math.ceil(contentLen / blockSize) * blockSize;
+  const plain = Buffer.alloc(paddedLen);
+
+  const hi = Math.floor(expiresAt / 4294967296);
+  const lo = expiresAt >>> 0;
+  plain.writeUInt32BE(hi, 0);
+  plain.writeUInt32BE(lo, 4);
+  plain.writeUInt8(allowDirect ? 1 : 0, 8);
+  plain.writeUInt16BE(domainsBuf.length, 9);
+  plain.writeUInt32BE(codeBuf.length, 11);
+
+  domainsBuf.copy(plain, headerLen);
+  codeBuf.copy(plain, headerLen + domainsBuf.length);
+  if (paddedLen > contentLen) {
+    crypto.randomFillSync(plain, contentLen, paddedLen - contentLen);
+  }
+
+  const cipher = crypto.createCipheriv('aes-256-gcm', perBinKey, iv);
+  cipher.setAAD(Buffer.from(`${epochId}|${slug}|${boundDomain}`, 'utf8'));
+  const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  return Buffer.concat([epochMagic, binNonce, iv, enc, tag]);
+}
+
+function obfuscateHtml(html) {
+  if (!cfg.build?.obfuscate) return html;
+  return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
+    const out = JavaScriptObfuscator.obfuscate(js, {
+      compact: true,
+      identifierNamesGenerator: 'hexadecimal',
+      controlFlowFlattening: true,
+      controlFlowFlatteningThreshold: 0.75,
+      deadCodeInjection: true,
+      deadCodeInjectionThreshold: 0.25,
+      numbersToExpressions: true,
+      simplify: true,
+      stringArray: true,
+      stringArrayEncoding: ['rc4'],
+      stringArrayThreshold: 1,
+      stringArrayShuffle: true,
+      stringArrayWrappersCount: 2,
+      splitStrings: true,
+      splitStringsChunkLength: 6,
+      renameGlobals: false,
+      selfDefending: false,
+      debugProtection: false
+    }).getObfuscatedCode();
+    return `<script>${out}</script>`;
+  });
+}
+
+const distDir = path.join(rootDir, 'dist');
+const binsDir = path.join(distDir, 'bins');
+fs.rmSync(distDir, { recursive: true, force: true });
+fs.mkdirSync(binsDir, { recursive: true });
+
+const watchConfig = {
+  rk: rotatingKey.toString('base64'),
+  ep: epochId,
+  fp: keyFingerprint,
+  exp: expiresAt,
+  allowedDomains,
+  blockDirect
+};
+
+let watchHtml = fs.readFileSync(findFileInsensitive('watch.html'), 'utf8');
+watchHtml = watchHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(watchConfig));
+fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml), 'utf8');
+
+const panelConfig = {
+  ep: epochId,
+  fp: keyFingerprint,
+  exp: expiresAt,
+  allowedDomains,
+  ownerPasskey
+};
+
+let indexHtml = fs.readFileSync(findFileInsensitive('index.html'), 'utf8');
+indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(panelConfig));
+fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml), 'utf8');
+
+const channels = Array.isArray(store.channels) ? store.channels : [];
+const targetDomains = [...allowedDomains];
+if (!blockDirect) targetDomains.push('__direct__');
+
+let count = 0;
+
+if (channels.length > 0 && targetDomains.length === 0) {
+  console.warn('AVISO: Hay canales en vault.bin pero no hay dominios permitidos cargados. No se generaron .bin abiertos.');
+}
+
+for (const ch of channels) {
+  const safeSlug = String(ch.slug || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeSlug || !ch.code) continue;
+
+  const rawCode = cfg.defaults?.tokenizeOutgoing !== false
+    ? tokenizeOutgoingCode(ch.code, rotatingKey, epochId, expiresAt, cfg.defaults?.tokenParam || 't')
+    : String(ch.code);
+
+  for (const dom of targetDomains) {
+    const binBuf = buildDomainBoundBin(
+      safeSlug,
+      dom,
+      rawCode,
+      allowedDomains,
+      !blockDirect
+    );
+
+    const binId = crypto
+      .createHmac('sha256', rotatingKey)
+      .update(`bin:${safeSlug}|${dom}`)
+      .digest('hex')
+      .slice(0, 32);
+
+    fs.writeFileSync(path.join(binsDir, `${binId}.bin`), binBuf);
+    count++;
+  }
+}
+
+console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${count} | Dominios: ${allowedDomains.length}`);
