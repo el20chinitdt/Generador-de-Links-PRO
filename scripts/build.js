@@ -40,16 +40,26 @@ if (cfg.security?.requireMasterSecret && !masterSecret) {
 }
 
 function decryptVaultBin(buf, secret) {
-  if (buf.length < 48 || buf.subarray(0, 4).toString('ascii') !== 'ELCB') {
+  if (buf.length < 48) throw new Error('vault.bin inválido o corrupto.');
+  const magic = buf.subarray(0, 4).toString('ascii');
+  let iterations = 0;
+  let aad = '';
+  if (magic === 'ELC2') {
+    iterations = 600000;
+    aad = 'elchini-vault-v2';
+  } else if (magic === 'ELCB') {
+    iterations = 150000;
+    aad = 'elchini-vault-v1';
+  } else {
     throw new Error('vault.bin inválido o corrupto.');
   }
   const salt = buf.subarray(4, 20);
   const iv = buf.subarray(20, 32);
   const tag = buf.subarray(buf.length - 16);
   const enc = buf.subarray(32, buf.length - 16);
-  const key = crypto.pbkdf2Sync(secret, salt, 150000, 32, 'sha256');
+  const key = crypto.pbkdf2Sync(secret, salt, iterations, 32, 'sha256');
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAAD(Buffer.from('elchini-vault-v1', 'utf8'));
+  decipher.setAAD(Buffer.from(aad, 'utf8'));
   decipher.setAuthTag(tag);
   return JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
 }
@@ -67,7 +77,7 @@ if (fs.existsSync(ownerFile)) {
   try { ownerPasskey = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); } catch {}
 }
 
-// Siempre prioriza los dominios guardados desde el panel en vault.bin
+// Toma siempre los dominios del panel (vault.bin)
 const rawDomains = hasVault
   ? (Array.isArray(store.domains) ? store.domains : [])
   : (Array.isArray(cfg.defaults?.allowedDomains) ? cfg.defaults.allowedDomains : []);
@@ -126,119 +136,4 @@ function buildDomainBoundBin(slug, boundDomain, rawCode, domains, allowDirect) {
   const headerLen = 15;
   const contentLen = headerLen + domainsBuf.length + codeBuf.length;
 
-  const blockSize = Math.max(512, Number(cfg.defaults?.binBlockSize ?? 2048));
-  const paddedLen = Math.ceil(contentLen / blockSize) * blockSize;
-  const plain = Buffer.alloc(paddedLen);
-
-  const hi = Math.floor(expiresAt / 4294967296);
-  const lo = expiresAt >>> 0;
-  plain.writeUInt32BE(hi, 0);
-  plain.writeUInt32BE(lo, 4);
-  plain.writeUInt8(allowDirect ? 1 : 0, 8);
-  plain.writeUInt16BE(domainsBuf.length, 9);
-  plain.writeUInt32BE(codeBuf.length, 11);
-
-  domainsBuf.copy(plain, headerLen);
-  codeBuf.copy(plain, headerLen + domainsBuf.length);
-  if (paddedLen > contentLen) {
-    crypto.randomFillSync(plain, contentLen, paddedLen - contentLen);
-  }
-
-  const cipher = crypto.createCipheriv('aes-256-gcm', perBinKey, iv);
-  cipher.setAAD(Buffer.from(`${epochId}|${slug}|${boundDomain}`, 'utf8'));
-  const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
-  const tag = cipher.getAuthTag();
-
-  return Buffer.concat([epochMagic, binNonce, iv, enc, tag]);
-}
-
-function obfuscateHtml(html) {
-  if (!cfg.build?.obfuscate) return html;
-  return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
-    const out = JavaScriptObfuscator.obfuscate(js, {
-      compact: true,
-      controlFlowFlattening: true,
-      controlFlowFlatteningThreshold: 0.6,
-      numbersToExpressions: true,
-      simplify: true,
-      stringArray: true,
-      stringArrayEncoding: ['rc4'],
-      stringArrayThreshold: 0.85,
-      splitStrings: true,
-      splitStringsChunkLength: 8,
-      renameGlobals: false,
-      selfDefending: false
-    }).getObfuscatedCode();
-    return `<script>${out}</script>`;
-  });
-}
-
-const distDir = path.join(rootDir, 'dist');
-const binsDir = path.join(distDir, 'bins');
-fs.mkdirSync(binsDir, { recursive: true });
-
-const watchConfig = {
-  rk: rotatingKey.toString('base64'),
-  ep: epochId,
-  fp: keyFingerprint,
-  exp: expiresAt,
-  allowedDomains,
-  blockDirect
-};
-
-let watchHtml = fs.readFileSync(findFileInsensitive('watch.html'), 'utf8');
-watchHtml = watchHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(watchConfig));
-fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml), 'utf8');
-
-const panelConfig = {
-  ep: epochId,
-  fp: keyFingerprint,
-  exp: expiresAt,
-  allowedDomains,
-  ownerPasskey
-};
-
-let indexHtml = fs.readFileSync(findFileInsensitive('index.html'), 'utf8');
-indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(panelConfig));
-fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml), 'utf8');
-
-const channels = Array.isArray(store.channels) ? store.channels : [];
-// Nunca libera a '*' si no hay dominios configurados en el panel
-const targetDomains = [...allowedDomains];
-if (!blockDirect) targetDomains.push('__direct__');
-
-let count = 0;
-
-if (channels.length > 0 && targetDomains.length === 0) {
-  console.warn('AVISO: Hay canales en vault.bin pero no hay dominios permitidos cargados. No se generaron .bin abiertos.');
-}
-
-for (const ch of channels) {
-  const safeSlug = String(ch.slug || '').replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!safeSlug || !ch.code) continue;
-
-  const rawCode = cfg.defaults?.tokenizeOutgoing !== false
-    ? tokenizeOutgoingCode(ch.code, rotatingKey, epochId, expiresAt, cfg.defaults?.tokenParam || 't')
-    : String(ch.code);
-
-  for (const dom of targetDomains) {
-    const binBuf = buildDomainBoundBin(
-      safeSlug,
-      dom,
-      rawCode,
-      allowedDomains,
-      !blockDirect
-    );
-
-    const binId = crypto
-      .createHmac('sha256', rotatingKey)
-      .update(`bin:${safeSlug}|${dom}`)
-      .digest('hex')
-      .slice(0, 32);
-
-    fs.writeFileSync(path.join(binsDir, `${binId}.bin`), binBuf);
-    count++;
-  }
-}
-
-console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${count} | Dominios: ${allowedDomains.length}`);
+  const blockSize = Math.max(512,
