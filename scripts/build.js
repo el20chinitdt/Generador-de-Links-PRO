@@ -45,10 +45,22 @@ function parseSimpleYaml(text) {
   return root;
 }
 
-const rootDir = path.join(__dirname, '..');
-const cfg = parseSimpleYaml(fs.readFileSync(path.join(rootDir, 'config.yml'), 'utf8'));
-const masterSecret = (process.env.MASTER_SECRET || '').trim();
+const rootDir = process.cwd();
 
+function resolveInput(relSrc, relRoot) {
+  const p1 = path.join(rootDir, relSrc);
+  if (fs.existsSync(p1)) return p1;
+  const p2 = path.join(rootDir, relRoot);
+  if (fs.existsSync(p2)) return p2;
+  throw new Error(`No se encontró ${relSrc} ni ${relRoot}`);
+}
+
+const cfgPath = path.join(rootDir, 'config.yml');
+const cfg = fs.existsSync(cfgPath)
+  ? parseSimpleYaml(fs.readFileSync(cfgPath, 'utf8'))
+  : { defaults: { allowedDomains: [], blockDirect: true, rotationHours: 4, graceMinutes: 90, tokenizeOutgoing: true, tokenParam: 't', binBlockSize: 2048 }, security: { requireMasterSecret: true }, build: { obfuscate: true } };
+
+const masterSecret = (process.env.MASTER_SECRET || '').trim();
 if (cfg.security?.requireMasterSecret && !masterSecret) {
   console.error('Falta el Secret MASTER_SECRET en GitHub Actions.');
   process.exit(1);
@@ -157,7 +169,6 @@ function buildChannelBin(slug, rawCode, domains, allowDirect) {
   return Buffer.concat([epochMagic, binNonce, iv, enc, tag]);
 }
 
-// Ofuscación nativa XOR + Base64 por cada build (sin librerías externas)
 function obfuscateHtml(html) {
   if (!cfg.build?.obfuscate) return html;
   return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
@@ -182,7 +193,7 @@ const watchConfig = {
   blockDirect: Boolean(cfg.defaults?.blockDirect ?? true)
 };
 
-let watchHtml = fs.readFileSync(path.join(rootDir, 'src', 'watch.html'), 'utf8');
+let watchHtml = fs.readFileSync(resolveInput('src/watch.html', 'watch.html'), 'utf8');
 watchHtml = watchHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(watchConfig));
 fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml), 'utf8');
 
@@ -194,7 +205,7 @@ const panelConfig = {
   ownerPasskey
 };
 
-let indexHtml = fs.readFileSync(path.join(rootDir, 'src', 'index.html'), 'utf8');
+let indexHtml = fs.readFileSync(resolveInput('src/index.html', 'index.html'), 'utf8');
 indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(panelConfig));
 fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml), 'utf8');
 
