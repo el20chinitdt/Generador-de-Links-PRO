@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
   <title>Producciones El Chini | Panel Binario WebAuthn</title>
   <style>
     :root{--bg:#0b0f17;--panel:#131a26;--nested:#1b2333;--accent:linear-gradient(135deg,#00f2fe 0%,#4facfe 100%);--ac:#00f2fe;--tx:#f5f7fa;--mu:#8a99ad;--bd:rgba(255,255,255,.07)}
@@ -41,7 +42,7 @@
       <p style="margin:0;font-size:13px;color:var(--mu)" id="auth-desc">Verificá tu identidad con Passkey FIDO2.</p>
       <div id="fallback-pin-wrap" class="hidden">
         <label>PIN local (tu autenticador no soporta extensión PRF)</label>
-        <input type="password" id="fallback-pin" placeholder="PIN para cifrar la bóveda" />
+        <input type="password" id="fallback-pin" autocomplete="off" placeholder="PIN para cifrar la bóveda" />
       </div>
       <div class="err" id="auth-err"></div>
       <button class="btn" id="btn-webauthn-login" type="button">Desbloquear con Passkey</button>
@@ -53,7 +54,7 @@
     <header>
       <div>
         <h1>Producciones El Chini — Sistema Binario .BIN</h1>
-        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin + dist/bins/*.bin cifrados AES-256-GCM · Rotación 4h</p>
+        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin ELC2 (600k PBKDF2) + dist/bins/*.bin AES-256-GCM · Rotación 4h</p>
       </div>
       <div class="badge" id="epoch-badge">Epoch: -</div>
     </header>
@@ -62,14 +63,14 @@
       <div class="card">
         <div class="title">1. Credenciales y Dominios (Bóveda WebAuthn)</div>
         <div class="row">
-          <div><label>Repo GitHub (usuario/repo)</label><input id="gh-repo" placeholder="usuario/mi-repo" /></div>
-          <div><label>Rama</label><input id="gh-branch" value="main" /></div>
+          <div><label>Repo GitHub (usuario/repo)</label><input id="gh-repo" autocomplete="off" placeholder="usuario/mi-repo" /></div>
+          <div><label>Rama</label><input id="gh-branch" value="main" autocomplete="off" /></div>
         </div>
         <div class="row">
-          <div><label>GitHub PAT (Contents + Actions RW)</label><input type="password" id="gh-pat" placeholder="github_pat_..." /></div>
-          <div><label>Key Secret (igual a MASTER_SECRET)</label><input type="password" id="master-sec" placeholder="Tu secreto" /></div>
+          <div><label>GitHub PAT (Contents + Actions RW)</label><input type="password" id="gh-pat" autocomplete="off" placeholder="github_pat_..." /></div>
+          <div><label>Key Secret (igual a MASTER_SECRET)</label><input type="password" id="master-sec" autocomplete="off" placeholder="Tu secreto" /></div>
         </div>
-        <div><label>Dominios permitidos (coma — obligatorio, no se permiten comodines)</label><input id="dom-list" placeholder="tudominio.com, otrodominio.com" /></div>
+        <div><label>Dominios permitidos (coma — obligatorio, sin comodines)</label><input id="dom-list" autocomplete="off" placeholder="tudominio.com, otrodominio.com" /></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sec" id="btn-sync-down" type="button">Cargar vault.bin desde GitHub</button>
           <button class="btn btn-sec" id="btn-lock-owner" type="button">Fijar esta Passkey como Dueño</button>
@@ -77,7 +78,7 @@
 
         <hr style="border:0;border-top:1px solid var(--bd);width:100%">
         <div class="title">2. Agregar / Editar Canal</div>
-        <div><label>Slug estable (ej: canal1)</label><input id="ch-slug" value="canal1" /></div>
+        <div><label>Slug estable (ej: canal1)</label><input id="ch-slug" value="canal1" autocomplete="off" /></div>
         <div><label>Código HTML / Iframe del canal</label><textarea id="ch-code" placeholder="Pegá tu <iframe src='...'>"></textarea></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sec" id="btn-add-ch" type="button">Agregar a la lista</button>
@@ -239,7 +240,7 @@
       async function deriveVaultKeyFromPin(pin, salt) {
         const ikm = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
         return crypto.subtle.deriveKey(
-          { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+          { name: 'PBKDF2', salt, iterations: 300000, hash: 'SHA-256' },
           ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
         );
       }
@@ -290,6 +291,7 @@
         const cred = getActiveCred();
         if (CFG.ownerPasskey) {
           btnRegister.classList.add('hidden');
+          btnRegister.disabled = true;
           authDesc.textContent = 'Panel bloqueado al dueño. Verificá tu Passkey FIDO2.';
         } else if (cred) {
           btnLogin.classList.remove('hidden');
@@ -304,6 +306,7 @@
       btnRegister.addEventListener('click', async () => {
         authErr.textContent = '';
         try {
+          if (CFG.ownerPasskey) throw new Error('Registro bloqueado: el panel ya tiene un dueño fijado.');
           if (!window.PublicKeyCredential) throw new Error('Tu navegador no soporta WebAuthn.');
           const challenge = crypto.getRandomValues(new Uint8Array(32));
           const cred = await navigator.credentials.create({
@@ -418,31 +421,43 @@
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const mat = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
         const key = await crypto.subtle.deriveKey(
-          { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+          { name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
           mat, { name: 'AES-GCM', length: 256 }, false, ['encrypt']
         );
         const cipher = new Uint8Array(await crypto.subtle.encrypt(
-          { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-vault-v1') },
+          { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-vault-v2') },
           key,
           enc.encode(JSON.stringify(storeObj))
         ));
-        return concatU8(enc.encode('ELCB'), salt, iv, cipher);
+        return concatU8(enc.encode('ELC2'), salt, iv, cipher);
       }
 
       async function decryptVaultBin(buf, secret) {
         const dec = new TextDecoder();
-        if (buf.length < 48 || dec.decode(buf.slice(0, 4)) !== 'ELCB') throw new Error('vault.bin inválido.');
+        if (buf.length < 48) throw new Error('vault.bin inválido.');
+        const magic = dec.decode(buf.slice(0, 4));
+        let iterations = 0;
+        let aad = '';
+        if (magic === 'ELC2') {
+          iterations = 600000;
+          aad = 'elchini-vault-v2';
+        } else if (magic === 'ELCB') {
+          iterations = 150000;
+          aad = 'elchini-vault-v1';
+        } else {
+          throw new Error('vault.bin inválido.');
+        }
         const salt = buf.slice(4, 20);
         const iv = buf.slice(20, 32);
         const cipher = buf.slice(32);
         const enc = new TextEncoder();
         const mat = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
         const key = await crypto.subtle.deriveKey(
-          { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+          { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
           mat, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
         );
         const plain = await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-vault-v1') },
+          { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
           key,
           cipher
         );
@@ -490,7 +505,7 @@
           if (domains.length === 0) throw new Error('Ingresá al menos un dominio permitido en el panel (no se liberan dominios).');
           domList.value = domains.join(', ');
           await saveVault();
-          pubStatus.textContent = 'Empaquetando vault.bin y subiendo a GitHub...';
+          pubStatus.textContent = 'Empaquetando vault.bin (ELC2) y subiendo a GitHub...';
           const binBytes = await encryptVaultBin({ domains, channels }, sec);
           await ghPutBytes(repo, branch, pat, 'vault.bin', binBytes, 'Update encrypted vault.bin');
           pubStatus.textContent = '¡vault.bin publicado! GitHub Actions está generando los .bin de 4h (~45s).';
