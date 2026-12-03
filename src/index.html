@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Producciones El Chini | Panel Binario WebAuthn</title>
+  <style>
+    :root{--bg:#0b0f17;--panel:#131a26;--nested:#1b2333;--accent:linear-gradient(135deg,#00f2fe 0%,#4facfe 100%);--ac:#00f2fe;--tx:#f5f7fa;--mu:#8a99ad;--bd:rgba(255,255,255,.07)}
+    html,body{min-height:100%;margin:0;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+    .hidden{display:none!important}
+    .wrap{max-width:1550px;margin:0 auto;padding:24px 18px;box-sizing:border-box}
+    header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px}
+    h1{margin:0;font-size:22px;font-weight:800;background:var(--accent);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+    .badge{font-size:12px;padding:7px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--bd);color:var(--ac);font-family:monospace}
+    .grid{display:grid;grid-template-columns:1fr;gap:18px}
+    @media(min-width:1024px){.grid{grid-template-columns:510px 1fr;align-items:start}}
+    .card{background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:18px;box-shadow:0 12px 35px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:12px}
+    .title{font-size:14px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+    label{display:block;font-size:11px;color:var(--mu);margin-bottom:4px}
+    input,textarea{width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--bd);background:var(--nested);color:#fff;box-sizing:border-box;font-size:13px}
+    textarea{font-family:Consolas,monospace;resize:vertical;min-height:120px}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .btn{background:var(--accent);color:#05070a;border:0;padding:10px 15px;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer}
+    .btn-sec{background:var(--nested);color:var(--tx);border:1px solid var(--bd)}
+    .btn-warn{background:rgba(255,92,124,.15);color:#ff7a95;border:1px solid rgba(255,92,124,.4)}
+    .auth-box{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .auth-card{width:100%;max-width:410px;background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:24px;display:flex;flex-direction:column;gap:12px}
+    .ch-item{display:flex;justify-content:space-between;align-items:center;padding:9px 11px;border-radius:8px;background:var(--nested);border:1px solid var(--bd);font-size:12px;gap:8px}
+    .app{width:100%;max-width:1000px;margin:0 auto;padding:0;border-radius:10px;overflow:visible}
+    .player{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:10px;overflow:visible;box-shadow:0 0 0 1px #000}
+    .player iframe{width:100%;height:100%;border:0;display:block;border-radius:10px}
+    .status{font-size:12px;color:var(--ac);min-height:16px}
+    .err{font-size:12px;color:#ff5c7c}
+  </style>
+</head>
+<body>
+
+  <div class="auth-box" id="auth-screen">
+    <div class="auth-card">
+      <h1>El Chini — Seguridad WebAuthn</h1>
+      <p style="margin:0;font-size:13px;color:var(--mu)" id="auth-desc">Verificá tu identidad con Passkey FIDO2.</p>
+      <div id="fallback-pin-wrap" class="hidden">
+        <label>PIN local (tu autenticador no soporta extensión PRF)</label>
+        <input type="password" id="fallback-pin" placeholder="PIN para cifrar la bóveda" />
+      </div>
+      <div class="err" id="auth-err"></div>
+      <button class="btn" id="btn-webauthn-login" type="button">Desbloquear con Passkey</button>
+      <button class="btn btn-sec" id="btn-webauthn-register" type="button">Registrar Passkey (FIDO2)</button>
+    </div>
+  </div>
+
+  <div class="wrap hidden" id="panel-ui">
+    <header>
+      <div>
+        <h1>Producciones El Chini — Sistema Binario .BIN</h1>
+        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin + dist/bins/*.bin cifrados AES-256-GCM · Rotación 4h</p>
+      </div>
+      <div class="badge" id="epoch-badge">Epoch: -</div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="title">1. Credenciales y Dominios (Bóveda WebAuthn)</div>
+        <div class="row">
+          <div><label>Repo GitHub (usuario/repo)</label><input id="gh-repo" placeholder="usuario/mi-repo" /></div>
+          <div><label>Rama</label><input id="gh-branch" value="main" /></div>
+        </div>
+        <div class="row">
+          <div><label>GitHub PAT (Contents + Actions RW)</label><input type="password" id="gh-pat" placeholder="github_pat_..." /></div>
+          <div><label>Key Secret (igual a MASTER_SECRET)</label><input type="password" id="master-sec" placeholder="Tu secreto" /></div>
+        </div>
+        <div><label>Dominios permitidos (coma)</label><input id="dom-list" placeholder="tudominio.com, tuusuario.github.io" /></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sec" id="btn-sync-down" type="button">Cargar vault.bin desde GitHub</button>
+          <button class="btn btn-sec" id="btn-lock-owner" type="button">Fijar esta Passkey como Dueño</button>
+        </div>
+
+        <hr style="border:0;border-top:1px solid var(--bd);width:100%">
+        <div class="title">2. Agregar / Editar Canal</div>
+        <div><label>Slug estable (ej: canal1)</label><input id="ch-slug" value="canal1" /></div>
+        <div><label>Código HTML / Iframe del canal</label><textarea id="ch-code" placeholder="Pegá tu <iframe src='...'>"></textarea></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sec" id="btn-add-ch" type="button">Agregar a la lista</button>
+          <button class="btn" id="btn-publish" type="button">Generar y Publicar Todo</button>
+          <button class="btn btn-warn" id="btn-rotate-now" type="button">Rotar Llave Ahora</button>
+        </div>
+        <div class="status" id="pub-status"></div>
+
+        <div class="title" style="margin-top:4px">Canales activos (<span id="ch-count">0</span>)</div>
+        <div id="ch-list" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span>3. Tu Embed Estable (.app > .player > #playerFrame)</span>
+          <button class="btn btn-sec" id="btn-copy-embed" type="button" style="padding:6px 12px;font-size:12px">Copiar HTML</button>
+        </div>
+        <div class="app">
+          <div class="player" id="player">
+            <iframe id="playerFrame" allow="encrypted-media; fullscreen" allowfullscreen title="Reproductor de streaming"></iframe>
+          </div>
+        </div>
+        <div>
+          <label>Pegá esto UNA sola vez en tu web (nunca cambia)</label>
+          <textarea id="out-embed" readonly style="min-height:140px;font-size:11px"></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const CFG = /*__CHINI_CONFIG__*/null || { ep:'-', fp:'-', exp:0, allowedDomains:[], ownerPasskey:null };
+      const LS_CRED = 'chini_webauthn_cred_v2';
+      const LS_VAULT = 'chini_webauthn_vault_v2';
+      const PRF_SALT = new TextEncoder().encode('ElChini#WebAuthn-PRF-Vault-v2');
+
+      const authScreen = document.getElementById('auth-screen');
+      const panelUi = document.getElementById('panel-ui');
+      const authDesc = document.getElementById('auth-desc');
+      const authErr = document.getElementById('auth-err');
+      const fallbackWrap = document.getElementById('fallback-pin-wrap');
+      const fallbackPin = document.getElementById('fallback-pin');
+      const btnLogin = document.getElementById('btn-webauthn-login');
+      const btnRegister = document.getElementById('btn-webauthn-register');
+
+      const ghRepo = document.getElementById('gh-repo');
+      const ghBranch = document.getElementById('gh-branch');
+      const ghPat = document.getElementById('gh-pat');
+      const masterSec = document.getElementById('master-sec');
+      const domList = document.getElementById('dom-list');
+      const chSlug = document.getElementById('ch-slug');
+      const chCode = document.getElementById('ch-code');
+      const chListEl = document.getElementById('ch-list');
+      const chCountEl = document.getElementById('ch-count');
+      const outEmbed = document.getElementById('out-embed');
+      const playerFrame = document.getElementById('playerFrame');
+      const pubStatus = document.getElementById('pub-status');
+
+      let channels = [];
+      let activeVaultKey = null;
+
+      if (location.hostname.endsWith('.github.io')) {
+        const user = location.hostname.split('.')[0];
+        const seg = location.pathname.split('/').filter(Boolean)[0];
+        if (user && seg) ghRepo.value = `${user}/${seg}`;
+      }
+      if (CFG.allowedDomains?.length) domList.value = CFG.allowedDomains.join(', ');
+      document.getElementById('epoch-badge').textContent = `Epoch ${CFG.ep} · Key ${CFG.fp}`;
+
+      function u8ToB64(u8) {
+        let bin = '';
+        for (let i = 0; i < u8.length; i += 8192) {
+          bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+        }
+        return btoa(bin);
+      }
+      const b64ToU8 = b64 => { const s = atob(b64.replace(/\s+/g,'')), u = new Uint8Array(s.length); for (let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return u; };
+      const b64u = b => u8ToB64(new Uint8Array(b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      const u8FromB64u = s => { s = s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4) s+='='; return b64ToU8(s); };
+      const concatU8 = (...arrs) => { const out = new Uint8Array(arrs.reduce((a,b)=>a+b.length,0)); let o=0; for(const a of arrs){out.set(a,o);o+=a.length;} return out; };
+
+      function derToRawP256(der) {
+        let o = 0;
+        if (der[o++] !== 0x30) throw new Error('DER inválido');
+        const sl = der[o++]; if (sl & 0x80) o += (sl & 0x7f);
+        const readInt = () => {
+          if (der[o++] !== 0x02) throw new Error('DER int inválido');
+          const len = der[o++];
+          let b = der.slice(o, o + len); o += len;
+          while (b.length > 32 && b[0] === 0) b = b.slice(1);
+          const out = new Uint8Array(32); out.set(b, 32 - b.length); return out;
+        };
+        return concatU8(readInt(), readInt());
+      }
+
+      async function verifyWebAuthnAssertion(assertion, challengeBytes, credMeta) {
+        const clientBytes = new Uint8Array(assertion.response.clientDataJSON);
+        const authData = new Uint8Array(assertion.response.authenticatorData);
+        const sigBytes = new Uint8Array(assertion.response.signature);
+
+        const clientJson = JSON.parse(new TextDecoder().decode(clientBytes));
+        if (clientJson.type !== 'webauthn.get') throw new Error('Tipo WebAuthn inválido');
+        if (clientJson.challenge !== b64u(challengeBytes)) throw new Error('Challenge inválido');
+        if (clientJson.origin !== location.origin) throw new Error('Origin inválido');
+
+        const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)));
+        for (let i = 0; i < 32; i++) if (authData[i] !== rpHash[i]) throw new Error('rpIdHash no coincide');
+
+        const flags = authData[32];
+        if ((flags & 0x01) === 0 || (flags & 0x04) === 0) throw new Error('Falta verificación biométrica/PIN (UV)');
+
+        const signCount = new DataView(authData.buffer, authData.byteOffset + 33, 4).getUint32(0);
+        if (credMeta.signCount > 0 && signCount > 0 && signCount <= credMeta.signCount) {
+          throw new Error('Posible credencial clonada (signCount)');
+        }
+
+        const clientHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientBytes));
+        const signedData = concatU8(authData, clientHash);
+        const spki = u8FromB64u(credMeta.spki);
+
+        let valid = false;
+        if (credMeta.alg === -7) {
+          const pubKey = await crypto.subtle.importKey('spki', spki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+          valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pubKey, derToRawP256(sigBytes), signedData);
+        } else if (credMeta.alg === -257) {
+          const pubKey = await crypto.subtle.importKey('spki', spki, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+          valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', pubKey, sigBytes, signedData);
+        } else {
+          throw new Error('Algoritmo no soportado: ' + credMeta.alg);
+        }
+        if (!valid) throw new Error('Firma WebAuthn inválida');
+        return signCount;
+      }
+
+      async function deriveVaultKeyFromPrf(prfBytes) {
+        const ikm = await crypto.subtle.importKey('raw', prfBytes, 'HKDF', false, ['deriveKey']);
+        return crypto.subtle.deriveKey(
+          { name: 'HKDF', hash: 'SHA-256', salt: PRF_SALT, info: new TextEncoder().encode('vault-aes256') },
+          ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+        );
+      }
+
+      async function deriveVaultKeyFromPin(pin, salt) {
+        const ikm = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+        return crypto.subtle.deriveKey(
+          { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+          ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+        );
+      }
+
+      async function saveVault() {
+        if (!activeVaultKey) return;
+        const data = {
+          repo: ghRepo.value.trim(),
+          branch: ghBranch.value.trim() || 'main',
+          pat: ghPat.value.trim(),
+          secret: masterSec.value.trim(),
+          domains: domList.value.trim(),
+          channels
+        };
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, activeVaultKey, new TextEncoder().encode(JSON.stringify(data))));
+        const prev = JSON.parse(localStorage.getItem(LS_VAULT) || '{}');
+        localStorage.setItem(LS_VAULT, JSON.stringify({ mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
+      }
+
+      async function loadVault() {
+        const raw = localStorage.getItem(LS_VAULT);
+        if (!raw || !activeVaultKey) return;
+        const v = JSON.parse(raw);
+        if (!v.data || !v.iv) return;
+        const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8FromB64u(v.iv) }, activeVaultKey, u8FromB64u(v.data));
+        const d = JSON.parse(new TextDecoder().decode(dec));
+        if (d.repo) ghRepo.value = d.repo;
+        if (d.branch) ghBranch.value = d.branch;
+        if (d.pat) ghPat.value = d.pat;
+        if (d.secret) masterSec.value = d.secret;
+        if (d.domains) domList.value = d.domains;
+        if (Array.isArray(d.channels)) channels = d.channels;
+        renderChannels();
+      }
+
+      function getActiveCred() {
+        if (CFG.ownerPasskey) return CFG.ownerPasskey;
+        const ls = localStorage.getItem(LS_CRED);
+        return ls ? JSON.parse(ls) : null;
+      }
+
+      function refreshAuthUi() {
+        const cred = getActiveCred();
+        if (CFG.ownerPasskey) {
+          btnRegister.classList.add('hidden');
+          authDesc.textContent = 'Panel bloqueado al dueño. Verificá tu Passkey FIDO2.';
+        } else if (cred) {
+          btnLogin.classList.remove('hidden');
+        } else {
+          btnLogin.classList.add('hidden');
+          authDesc.textContent = 'Registrá tu Passkey FIDO2 para crear la bóveda.';
+        }
+        if (cred && !cred.prfEnabled) fallbackWrap.classList.remove('hidden');
+      }
+      refreshAuthUi();
+
+      btnRegister.addEventListener('click', async () => {
+        authErr.textContent = '';
+        try {
+          if (!window.PublicKeyCredential) throw new Error('Tu navegador no soporta WebAuthn.');
+          const challenge = crypto.getRandomValues(new Uint8Array(32));
+          const cred = await navigator.credentials.create({
+            publicKey: {
+              challenge,
+              rp: { name: 'Producciones El Chini', id: location.hostname },
+              user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'admin@elchini', displayName: 'Admin El Chini' },
+              pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+              authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+              timeout: 60000,
+              attestation: 'none',
+              extensions: { prf: {} }
+            }
+          });
+          const spkiBuf = cred.response.getPublicKey();
+          const alg = cred.response.getPublicKeyAlgorithm();
+          if (!spkiBuf) throw new Error('El navegador no devolvió la clave pública SPKI.');
+
+          const prfEnabled = Boolean(cred.getClientExtensionResults()?.prf?.enabled);
+          const meta = { id: b64u(cred.rawId), spki: b64u(spkiBuf), alg, prfEnabled, signCount: 0 };
+          localStorage.setItem(LS_CRED, JSON.stringify(meta));
+          localStorage.removeItem(LS_VAULT);
+          if (!prfEnabled) fallbackWrap.classList.remove('hidden');
+          btnLogin.classList.remove('hidden');
+          authErr.style.color = '#38ef7d';
+          authErr.textContent = `Passkey registrada (${prfEnabled ? 'Hardware PRF' : 'Firma FIDO2'}). Ahora desbloqueá.`;
+        } catch (e) {
+          authErr.style.color = '#ff5c7c';
+          authErr.textContent = e.message;
+        }
+      });
+
+      btnLogin.addEventListener('click', async () => {
+        authErr.style.color = '#ff5c7c';
+        authErr.textContent = '';
+        try {
+          const credMeta = getActiveCred();
+          if (!credMeta) throw new Error('Primero registrá una Passkey.');
+          const challenge = crypto.getRandomValues(new Uint8Array(32));
+          const assertion = await navigator.credentials.get({
+            publicKey: {
+              challenge,
+              rpId: location.hostname,
+              allowCredentials: [{ type: 'public-key', id: u8FromB64u(credMeta.id) }],
+              userVerification: 'required',
+              timeout: 60000,
+              extensions: credMeta.prfEnabled ? { prf: { eval: { first: PRF_SALT } } } : {}
+            }
+          });
+          const newCount = await verifyWebAuthnAssertion(assertion, challenge, credMeta);
+          if (!CFG.ownerPasskey) {
+            credMeta.signCount = newCount;
+            localStorage.setItem(LS_CRED, JSON.stringify(credMeta));
+          }
+
+          const prfOut = assertion.getClientExtensionResults()?.prf?.results?.first;
+          if (prfOut) {
+            activeVaultKey = await deriveVaultKeyFromPrf(new Uint8Array(prfOut));
+            localStorage.setItem(LS_VAULT, JSON.stringify({ ...(JSON.parse(localStorage.getItem(LS_VAULT) || '{}')), mode: 'prf' }));
+          } else {
+            const pin = fallbackPin.value;
+            if (!pin) throw new Error('Ingresá tu PIN local.');
+            const existing = JSON.parse(localStorage.getItem(LS_VAULT) || '{}');
+            const salt = existing.salt ? u8FromB64u(existing.salt) : crypto.getRandomValues(new Uint8Array(16));
+            activeVaultKey = await deriveVaultKeyFromPin(pin, salt);
+            if (!existing.salt) localStorage.setItem(LS_VAULT, JSON.stringify({ mode: 'pin', salt: b64u(salt) }));
+          }
+
+          await loadVault().catch(() => { throw new Error('PIN incorrecto.'); });
+          authScreen.classList.add('hidden');
+          panelUi.classList.remove('hidden');
+        } catch (e) {
+          authErr.textContent = e.message;
+        }
+      });
+
+      function buildEmbedHtml(url) {
+        return `<!DOCTYPE html>\n<html lang="es">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n  html,body{margin:0;padding:0;height:100%;background:#000;color:#fff;font-family:sans-serif;box-sizing:border-box;}\n  *,*::before,*::after{box-sizing:inherit;}\n  .app{width:100%;max-width:1000px;margin:0 auto;padding:0;border-radius:10px;overflow:visible;}\n  .player{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:10px;overflow:visible;box-shadow:0 0 0 1px #000;}\n  .player iframe{width:100%;height:100%;border:0;display:block;border-radius:10px;}\n</style>\n</head>\n<body>\n\n<div class="app">\n  <div class="player" id="player">\n    <iframe id="playerFrame"\n      src="${url}"\n      allow="encrypted-media; fullscreen"\n      allowfullscreen\n      title="Reproductor de streaming">\n    </iframe>\n  </div>\n</div>\n\n</body>\n</html>`;
+      }
+
+      function selectChannel(slug) {
+        const url = new URL(`watch.html?ch=${encodeURIComponent(slug)}`, location.href).href;
+        outEmbed.value = buildEmbedHtml(url);
+        const found = channels.find(c => c.slug === slug);
+        if (found) {
+          chSlug.value = found.slug;
+          chCode.value = found.code;
+          playerFrame.srcdoc = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important}iframe,video{width:100%!important;height:100%!important;border:0!important}</style></head><body>${found.code}</body></html>`;
+        }
+      }
+
+      function renderChannels() {
+        chCountEl.textContent = String(channels.length);
+        chListEl.innerHTML = '';
+        for (const ch of channels) {
+          const row = document.createElement('div'); row.className = 'ch-item';
+          const name = document.createElement('span'); name.textContent = ch.slug; name.style.fontWeight = '700';
+          const btns = document.createElement('div'); btns.style.display = 'flex'; btns.style.gap = '6px';
+          const bUse = document.createElement('button'); bUse.className = 'btn btn-sec'; bUse.textContent = 'Ver / Embed'; bUse.style.padding = '4px 9px';
+          bUse.onclick = () => selectChannel(ch.slug);
+          const bDel = document.createElement('button'); bDel.className = 'btn btn-warn'; bDel.textContent = 'X'; bDel.style.padding = '4px 9px';
+          bDel.onclick = async () => { channels = channels.filter(x => x.slug !== ch.slug); renderChannels(); await saveVault(); };
+          btns.append(bUse, bDel);
+          row.append(name, btns);
+          chListEl.appendChild(row);
+        }
+      }
+
+      // --- Cifrado/Descifrado de vault.bin (ELCB + salt + iv + AES-256-GCM + AAD) ---
+      async function encryptVaultBin(storeObj, secret) {
+        const enc = new TextEncoder();
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const mat = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
+        const key = await crypto.subtle.deriveKey(
+          { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+          mat, { name: 'AES-GCM', length: 256 }, false, ['encrypt']
+        );
+        const cipher = new Uint8Array(await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-vault-v1') },
+          key,
+          enc.encode(JSON.stringify(storeObj))
+        ));
+        return concatU8(enc.encode('ELCB'), salt, iv, cipher);
+      }
+
+      async function decryptVaultBin(buf, secret) {
+        const dec = new TextDecoder();
+        if (buf.length < 48 || dec.decode(buf.slice(0, 4)) !== 'ELCB') throw new Error('vault.bin inválido.');
+        const salt = buf.slice(4, 20);
+        const iv = buf.slice(20, 32);
+        const cipher = buf.slice(32);
+        const enc = new TextEncoder();
+        const mat = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
+        const key = await crypto.subtle.deriveKey(
+          { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
+          mat, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+        );
+        const plain = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-vault-v1') },
+          key,
+          cipher
+        );
+        return JSON.parse(dec.decode(plain));
+      }
+
+      async function ghPutBytes(repo, branch, pat, filePath, u8Bytes, msg) {
+        const api = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+        const headers = { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' };
+        let sha;
+        const cur = await fetch(`${api}?ref=${encodeURIComponent(branch)}`, { headers });
+        if (cur.ok) sha = (await cur.json()).sha;
+        const r = await fetch(api, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({ message: msg, content: u8ToB64(u8Bytes), branch, ...(sha ? { sha } : {}) })
+        });
+        if (!r.ok) throw new Error(`GitHub API (${r.status}): revisá repo y PAT.`);
+      }
+
+      document.getElementById('btn-add-ch').addEventListener('click', async () => {
+        const slug = chSlug.value.replace(/[^a-zA-Z0-9_-]/g, '');
+        const code = chCode.value.trim();
+        if (!slug || !code) return alert('Completá el slug y el código del canal.');
+        const idx = channels.findIndex(c => c.slug === slug);
+        if (idx >= 0) channels[idx].code = code; else channels.push({ slug, code });
+        renderChannels();
+        selectChannel(slug);
+        await saveVault();
+      });
+
+      document.getElementById('btn-publish').addEventListener('click', async () => {
+        pubStatus.textContent = '';
+        try {
+          const slug = chSlug.value.replace(/[^a-zA-Z0-9_-]/g, '');
+          if (slug && chCode.value.trim()) {
+            const i = channels.findIndex(c => c.slug === slug);
+            if (i >= 0) channels[i].code = chCode.value.trim(); else channels.push({ slug, code: chCode.value.trim() });
+            renderChannels();
+            selectChannel(slug);
+          }
+          const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim(), sec = masterSec.value.trim();
+          const domains = domList.value.split(',').map(s => s.trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0]).filter(Boolean);
+          if (!repo || !pat || !sec) throw new Error('Completá Repo, GitHub PAT y Key Secret.');
+          await saveVault();
+          pubStatus.textContent = 'Empaquetando vault.bin y subiendo a GitHub...';
+          const binBytes = await encryptVaultBin({ domains, channels }, sec);
+          await ghPutBytes(repo, branch, pat, 'vault.bin', binBytes, 'Update encrypted vault.bin');
+          pubStatus.textContent = '¡vault.bin publicado! GitHub Actions está generando los .bin de 4h (~45s).';
+        } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-sync-down').addEventListener('click', async () => {
+        try {
+          const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim(), sec = masterSec.value.trim();
+          if (!repo || !pat || !sec) throw new Error('Completá Repo, PAT y Key Secret.');
+          const r = await fetch(`https://api.github.com/repos/${repo}/contents/vault.bin?ref=${encodeURIComponent(branch)}`, {
+            headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' }
+          });
+          if (!r.ok) throw new Error('No se encontró vault.bin todavía.');
+          const j = await r.json();
+          const store = await decryptVaultBin(b64ToU8(j.content), sec);
+          channels = Array.isArray(store.channels) ? store.channels : [];
+          if (Array.isArray(store.domains)) domList.value = store.domains.join(', ');
+          renderChannels();
+          await saveVault();
+          pubStatus.textContent = `Cargados ${channels.length} canales desde vault.bin.`;
+        } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-lock-owner').addEventListener('click', async () => {
+        try {
+          const cred = getActiveCred();
+          const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim();
+          if (!cred || !repo || !pat) throw new Error('Necesitás Passkey, Repo y PAT.');
+          const bytes = new TextEncoder().encode(JSON.stringify(cred, null, 2));
+          await ghPutBytes(repo, branch, pat, 'owner-auth.json', bytes, 'Lock owner WebAuthn Passkey');
+          pubStatus.textContent = 'Passkey fijada como dueña en owner-auth.json.';
+        } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-rotate-now').addEventListener('click', async () => {
+        try {
+          const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim();
+          if (!repo || !pat) throw new Error('Completá Repo y PAT.');
+          const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy.yml/dispatches`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ref: branch, inputs: { key_version: String(Date.now()) } })
+          });
+          if (!r.ok) throw new Error('No se pudo disparar la rotación (revisá Actions RW en el PAT).');
+          pubStatus.textContent = 'Rotación inmediata de .bin disparada en GitHub Actions.';
+        } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-copy-embed').addEventListener('click', async () => {
+        if (!outEmbed.value) return;
+        await navigator.clipboard.writeText(outEmbed.value);
+        pubStatus.textContent = 'HTML del iframe estable copiado.';
+      });
+    });
+  </script>
+</body>
+</html>
