@@ -31,12 +31,31 @@
       const u8ToHex = u => Array.from(u, b => b.toString(16).padStart(2, '0')).join('');
       const concatU8 = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a, 0); o.set(b, a.length); return o; };
 
+      function normalizeHost(val) {
+        return String(val || '')
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//, '')
+          .split('/')[0]
+          .split(':')[0];
+      }
+
       function findMatchedDomain(host, allowed) {
-        if (!host) return null;
-        host = host.toLowerCase();
-        if (!allowed || allowed.length === 0) return '*';
-        for (const d of allowed) {
-          if (host === d || host.endsWith('.' + d)) return d;
+        host = normalizeHost(host);
+        if (!host || !Array.isArray(allowed) || allowed.length === 0) return null;
+        const hostNoWww = host.replace(/^www\./, '');
+        for (const raw of allowed) {
+          const d = normalizeHost(raw);
+          if (!d || d === '*') continue;
+          const dNoWww = d.replace(/^www\./, '');
+          if (
+            host === d ||
+            host.endsWith('.' + d) ||
+            hostNoWww === dNoWww ||
+            hostNoWww.endsWith('.' + dNoWww)
+          ) {
+            return d;
+          }
         }
         return null;
       }
@@ -45,9 +64,6 @@
         if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
           return { ok: false, reason: 'Conexión insegura no permitida.' };
         }
-        if (window.innerWidth < 40 || window.innerHeight < 30) {
-          return { ok: false, reason: 'Ventana de reproducción inválida.' };
-        }
 
         const isEmbedded = window.self !== window.top;
         if (!isEmbedded) {
@@ -55,22 +71,38 @@
           return { ok: true, boundDomain: '__direct__' };
         }
 
+        if (!Array.isArray(allowedList) || allowedList.length === 0) {
+          return { ok: false, reason: 'No hay dominios autorizados configurados en el panel.' };
+        }
+
         let parentHost = '';
         if (location.ancestorOrigins && location.ancestorOrigins.length > 0) {
+          let verifiedHost = '';
+          let sawSelf = false;
+          let sawOpaque = false;
+
           for (let i = 0; i < location.ancestorOrigins.length; i++) {
+            const rawOrigin = location.ancestorOrigins[i];
+            if (rawOrigin === 'null') { sawOpaque = true; continue; }
+            let h = '';
             try {
-              const h = new URL(location.ancestorOrigins[i]).hostname.toLowerCase();
-              if (allowedList && allowedList.length > 0) {
-                const isSelf = location.hostname && h === location.hostname.toLowerCase();
-                if (!isSelf && !findMatchedDomain(h, allowedList)) {
-                  return { ok: false, reason: 'Dominio contenedor no autorizado.' };
-                }
-              }
+              h = new URL(rawOrigin).hostname.toLowerCase();
             } catch {
               return { ok: false, reason: 'Origen inválido.' };
             }
+            const isSelf = location.hostname && h === location.hostname.toLowerCase();
+            if (isSelf) sawSelf = true;
+
+            const matched = findMatchedDomain(h, allowedList);
+            if (!isSelf && !matched) {
+              return { ok: false, reason: 'Dominio contenedor no autorizado.' };
+            }
+            if (!verifiedHost && matched) verifiedHost = h;
           }
-          try { parentHost = new URL(location.ancestorOrigins[0]).hostname.toLowerCase(); } catch {}
+
+          if (!verifiedHost && sawSelf && !sawOpaque) verifiedHost = location.hostname.toLowerCase();
+          if (!verifiedHost) return { ok: false, reason: 'No se pudo verificar el dominio contenedor.' };
+          parentHost = verifiedHost;
         } else {
           if (!document.referrer) return { ok: false, reason: 'No se pudo verificar el dominio.' };
           try { parentHost = new URL(document.referrer).hostname.toLowerCase(); } catch { return { ok: false, reason: 'Referrer inválido.' }; }
@@ -142,7 +174,6 @@
 
         const innerHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
 
-        // Montar en iframe limpio sin exponer atributo srcdoc en Elements
         document.body.innerHTML = '';
         const frame = document.createElement('iframe');
         frame.setAttribute('allow', 'encrypted-media; autoplay; fullscreen; picture-in-picture');
@@ -156,7 +187,6 @@
       } catch {
         showBlock('Canal no disponible', 'La llave rotó o el canal aún no se publicó.');
       } finally {
-        // Limpiar material sensible de memoria
         CFG.rk = '';
         if (rkBytes) rkBytes.fill(0);
         if (perBinRaw) perBinRaw.fill(0);
