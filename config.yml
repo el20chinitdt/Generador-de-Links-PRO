@@ -9,6 +9,7 @@ defaults:
 
 security:
   requireMasterSecret: true
+  allowWildcardDomains: false
 
 build:
   obfuscate: true
