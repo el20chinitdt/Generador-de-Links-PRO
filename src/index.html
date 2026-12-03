@@ -27,8 +27,8 @@
     .auth-card{width:100%;max-width:410px;background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:24px;display:flex;flex-direction:column;gap:12px}
     .ch-item{display:flex;justify-content:space-between;align-items:center;padding:9px 11px;border-radius:8px;background:var(--nested);border:1px solid var(--bd);font-size:12px;gap:8px}
     .app{width:100%;max-width:1000px;margin:0 auto;padding:0;border-radius:10px;overflow:visible}
-    .player{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:10px;overflow:visible;box-shadow:0 0 0 1px #000}
-    .player iframe{width:100%;height:100%;border:0;display:block;border-radius:10px}
+    .player{position:relative;width:100%;height:0;padding-top:56.25%;background:#000;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px #000}
+    .player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0;display:block;border-radius:10px}
     .status{font-size:12px;color:var(--ac);min-height:16px}
     .err{font-size:12px;color:#ff5c7c}
   </style>
@@ -69,7 +69,7 @@
           <div><label>GitHub PAT (Contents + Actions RW)</label><input type="password" id="gh-pat" placeholder="github_pat_..." /></div>
           <div><label>Key Secret (igual a MASTER_SECRET)</label><input type="password" id="master-sec" placeholder="Tu secreto" /></div>
         </div>
-        <div><label>Dominios permitidos (coma)</label><input id="dom-list" placeholder="tudominio.com, tuusuario.github.io" /></div>
+        <div><label>Dominios permitidos (coma — obligatorio, no se permiten comodines)</label><input id="dom-list" placeholder="tudominio.com, otrodominio.com" /></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sec" id="btn-sync-down" type="button">Cargar vault.bin desde GitHub</button>
           <button class="btn btn-sec" id="btn-lock-owner" type="button">Fijar esta Passkey como Dueño</button>
@@ -97,7 +97,7 @@
         </div>
         <div class="app">
           <div class="player" id="player">
-            <iframe id="playerFrame" allow="encrypted-media; fullscreen" allowfullscreen title="Reproductor de streaming"></iframe>
+            <iframe id="playerFrame" allow="encrypted-media; autoplay; fullscreen; picture-in-picture" allowfullscreen title="Reproductor de streaming"></iframe>
           </div>
         </div>
         <div>
@@ -143,7 +143,9 @@
       if (location.hostname.endsWith('.github.io')) {
         const user = location.hostname.split('.')[0];
         const seg = location.pathname.split('/').filter(Boolean)[0];
-        if (user && seg) ghRepo.value = `${user}/${seg}`;
+        if (user) {
+          ghRepo.value = (seg && !/\.html?$/i.test(seg)) ? `${user}/${seg}` : `${user}/${user}.github.io`;
+        }
       }
       if (CFG.allowedDomains?.length) {
         domList.value = CFG.allowedDomains.join(', ');
@@ -151,6 +153,15 @@
         domList.value = location.hostname;
       }
       document.getElementById('epoch-badge').textContent = `Epoch ${CFG.ep} · Key ${CFG.fp}`;
+
+      function normalizeDomainList(raw) {
+        return [...new Set(
+          String(raw || '')
+            .split(',')
+            .map(s => s.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0])
+            .filter(d => d && d !== '*')
+        )];
+      }
 
       function u8ToB64(u8) {
         let bin = '';
@@ -260,7 +271,11 @@
         if (d.branch) ghBranch.value = d.branch;
         if (d.pat) ghPat.value = d.pat;
         if (d.secret) masterSec.value = d.secret;
-        if (d.domains) domList.value = d.domains;
+        if (d.domains && d.domains.trim()) {
+          domList.value = d.domains;
+        } else if (CFG.allowedDomains?.length) {
+          domList.value = CFG.allowedDomains.join(', ');
+        }
         if (Array.isArray(d.channels)) channels = d.channels;
         renderChannels();
       }
@@ -366,7 +381,7 @@
       });
 
       function buildEmbedHtml(url) {
-        return `<!DOCTYPE html>\n<html lang="es">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n  html,body{margin:0;padding:0;height:100%;background:#000;color:#fff;font-family:sans-serif;box-sizing:border-box;}\n  *,*::before,*::after{box-sizing:inherit;}\n  .app{width:100%;max-width:1000px;margin:0 auto;padding:0;border-radius:10px;overflow:visible;}\n  .player{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:10px;overflow:visible;box-shadow:0 0 0 1px #000;}\n  .player iframe{width:100%;height:100%;border:0;display:block;border-radius:10px;}\n</style>\n</head>\n<body>\n\n<div class="app">\n  <div class="player" id="player">\n    <iframe id="playerFrame"\n      src="${url}"\n      allow="encrypted-media; fullscreen"\n      allowfullscreen\n      title="Reproductor de streaming">\n    </iframe>\n  </div>\n</div>\n\n</body>\n</html>`;
+        return `<div class="app" style="width:100%;max-width:1000px;margin:0 auto;padding:0;box-sizing:border-box;">\n  <div class="player" id="player" style="position:relative;width:100%;height:0;padding-top:56.25%;background:#000;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px #000;">\n    <iframe id="playerFrame"\n      src="${url}"\n      style="position:absolute;top:0;left:0;width:100%;height:100%;border:0;display:block;border-radius:10px;"\n      referrerpolicy="strict-origin-when-cross-origin"\n      allow="encrypted-media; autoplay; fullscreen; picture-in-picture"\n      allowfullscreen\n      title="Reproductor de streaming">\n    </iframe>\n  </div>\n</div>`;
       }
 
       function selectChannel(slug) {
@@ -470,8 +485,10 @@
             selectChannel(slug);
           }
           const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim(), sec = masterSec.value.trim();
-          const domains = domList.value.split(',').map(s => s.trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0]).filter(Boolean);
+          const domains = normalizeDomainList(domList.value);
           if (!repo || !pat || !sec) throw new Error('Completá Repo, GitHub PAT y Key Secret.');
+          if (domains.length === 0) throw new Error('Ingresá al menos un dominio permitido en el panel (no se liberan dominios).');
+          domList.value = domains.join(', ');
           await saveVault();
           pubStatus.textContent = 'Empaquetando vault.bin y subiendo a GitHub...';
           const binBytes = await encryptVaultBin({ domains, channels }, sec);
