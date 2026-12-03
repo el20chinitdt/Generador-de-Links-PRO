@@ -7,7 +7,7 @@
   <style>
     *{box-sizing:border-box!important}
     html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;color:#fff;font-family:sans-serif}
-    iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}
+    iframe{width:100%!important;height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important}
     .msg{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:#0b0f17}
     .msg h3{margin:0 0 8px;color:#ff5c7c;font-size:17px}
     .msg p{margin:0;color:#8a99ad;font-size:13px;max-width:380px}
@@ -31,51 +31,74 @@
       const u8ToHex = u => Array.from(u, b => b.toString(16).padStart(2, '0')).join('');
       const concatU8 = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a, 0); o.set(b, a.length); return o; };
 
-      function hostAllowed(host, allowed) {
-        if (!host) return false;
+      function findMatchedDomain(host, allowed) {
+        if (!host) return null;
         host = host.toLowerCase();
-        if (location.hostname && host === location.hostname.toLowerCase()) return true;
-        return allowed.some(d => host === d || host.endsWith('.' + d));
+        if (!allowed || allowed.length === 0) return '*';
+        for (const d of allowed) {
+          if (host === d || host.endsWith('.' + d)) return d;
+        }
+        return null;
       }
 
-      function checkOrigin(allowedList, allowDirect) {
+      function resolveAuthorizedContext(allowedList, allowDirect) {
+        if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+          return { ok: false, reason: 'Conexión insegura no permitida.' };
+        }
+        if (window.innerWidth < 40 || window.innerHeight < 30) {
+          return { ok: false, reason: 'Ventana de reproducción inválida.' };
+        }
+
         const isEmbedded = window.self !== window.top;
-        if (!isEmbedded && !allowDirect) {
-          return { ok: false, reason: 'Este canal solo se reproduce dentro del sitio autorizado.' };
+        if (!isEmbedded) {
+          if (!allowDirect) return { ok: false, reason: 'Este canal solo se reproduce dentro del sitio autorizado.' };
+          return { ok: true, boundDomain: '__direct__' };
         }
-        if (isEmbedded && allowedList && allowedList.length > 0) {
-          if (location.ancestorOrigins && location.ancestorOrigins.length > 0) {
-            for (let i = 0; i < location.ancestorOrigins.length; i++) {
-              try {
-                const h = new URL(location.ancestorOrigins[i]).hostname;
-                if (!hostAllowed(h, allowedList)) return { ok: false, reason: 'Dominio no autorizado.' };
-              } catch { return { ok: false, reason: 'Origen inválido.' }; }
-            }
-          } else {
-            if (!document.referrer) return { ok: false, reason: 'No se pudo verificar el dominio.' };
+
+        let parentHost = '';
+        if (location.ancestorOrigins && location.ancestorOrigins.length > 0) {
+          for (let i = 0; i < location.ancestorOrigins.length; i++) {
             try {
-              const h = new URL(document.referrer).hostname;
-              if (!hostAllowed(h, allowedList)) return { ok: false, reason: 'Dominio no autorizado.' };
-            } catch { return { ok: false, reason: 'Referrer inválido.' }; }
+              const h = new URL(location.ancestorOrigins[i]).hostname.toLowerCase();
+              if (allowedList && allowedList.length > 0) {
+                const isSelf = location.hostname && h === location.hostname.toLowerCase();
+                if (!isSelf && !findMatchedDomain(h, allowedList)) {
+                  return { ok: false, reason: 'Dominio contenedor no autorizado.' };
+                }
+              }
+            } catch {
+              return { ok: false, reason: 'Origen inválido.' };
+            }
           }
+          try { parentHost = new URL(location.ancestorOrigins[0]).hostname.toLowerCase(); } catch {}
+        } else {
+          if (!document.referrer) return { ok: false, reason: 'No se pudo verificar el dominio.' };
+          try { parentHost = new URL(document.referrer).hostname.toLowerCase(); } catch { return { ok: false, reason: 'Referrer inválido.' }; }
         }
-        return { ok: true };
+
+        const bound = findMatchedDomain(parentHost, allowedList);
+        if (!bound) return { ok: false, reason: 'Dominio no autorizado para embeber.' };
+        return { ok: true, boundDomain: bound };
       }
 
-      const preCheck = checkOrigin(CFG.allowedDomains, !CFG.blockDirect);
+      const preCheck = resolveAuthorizedContext(CFG.allowedDomains, !CFG.blockDirect);
       if (!preCheck.ok) return showBlock('Acceso restringido', preCheck.reason);
 
       const sp = new URLSearchParams(location.search);
       const slug = (sp.get('ch') || '').replace(/[^a-zA-Z0-9_-]/g, '');
       if (!slug) return showBlock('Canal no especificado', 'Falta el parámetro ?ch=canal.');
 
+      let rkBytes = null, perBinRaw = null, plain = null;
+
       try {
         const enc = new TextEncoder();
         const dec = new TextDecoder();
-        const rkBytes = b64ToU8(CFG.rk);
+        const boundDomain = preCheck.boundDomain;
+
+        rkBytes = b64ToU8(CFG.rk);
         const rkHmac = await crypto.subtle.importKey('raw', rkBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 
-        const binHash = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`bin:${slug}`)));
+        const binHash = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`bin:${slug}|${boundDomain}`)));
         const binId = u8ToHex(binHash.slice(0, 16));
         const expectedMagic = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`magic:${CFG.ep}`))).slice(0, 4);
 
@@ -93,10 +116,10 @@
         const iv = buf.slice(20, 32);
         const cipher = buf.slice(32);
 
-        const perBinRaw = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, concatU8(enc.encode(`${slug}|`), binNonce)));
+        perBinRaw = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, concatU8(enc.encode(`${slug}|${boundDomain}|`), binNonce)));
         const aesKey = await crypto.subtle.importKey('raw', perBinRaw, 'AES-GCM', false, ['decrypt']);
-        const plain = new Uint8Array(await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv, additionalData: enc.encode(`${CFG.ep}|${slug}`) },
+        plain = new Uint8Array(await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: enc.encode(`${CFG.ep}|${slug}|${boundDomain}`) },
           aesKey,
           cipher
         ));
@@ -114,17 +137,30 @@
         const domains = JSON.parse(dec.decode(plain.slice(15, 15 + domainsLen)));
         const rawCode = dec.decode(plain.slice(15 + domainsLen, 15 + domainsLen + codeLen));
 
-        const finalCheck = checkOrigin(domains, allowDirect);
+        const finalCheck = resolveAuthorizedContext(domains, allowDirect);
         if (!finalCheck.ok) return showBlock('Acceso restringido', finalCheck.reason);
 
+        const innerHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
+
+        // Montar en iframe limpio sin exponer atributo srcdoc en Elements
+        document.body.innerHTML = '';
         const frame = document.createElement('iframe');
         frame.setAttribute('allow', 'encrypted-media; autoplay; fullscreen; picture-in-picture');
         frame.setAttribute('allowfullscreen', 'true');
-        frame.srcdoc = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
-        document.body.innerHTML = '';
         document.body.appendChild(frame);
+
+        const doc = frame.contentDocument || frame.contentWindow.document;
+        doc.open();
+        doc.write(innerHtml);
+        doc.close();
       } catch {
         showBlock('Canal no disponible', 'La llave rotó o el canal aún no se publicó.');
+      } finally {
+        // Limpiar material sensible de memoria
+        CFG.rk = '';
+        if (rkBytes) rkBytes.fill(0);
+        if (perBinRaw) perBinRaw.fill(0);
+        if (plain) plain.fill(0);
       }
     })();
   </script>
