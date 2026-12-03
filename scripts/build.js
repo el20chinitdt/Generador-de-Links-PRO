@@ -1,66 +1,30 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-
-function parseSimpleYaml(text) {
-  const root = {};
-  let section = root;
-  let currentListKey = null;
-  for (const rawLine of String(text).split(/\r?\n/)) {
-    const clean = rawLine.replace(/^\s*#.*$/, '');
-    if (!clean.trim()) continue;
-    const indent = rawLine.search(/\S/);
-    const trimmed = clean.trim();
-    if (trimmed.startsWith('- ') && currentListKey && Array.isArray(section[currentListKey])) {
-      let v = trimmed.slice(2).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      section[currentListKey].push(v);
-      continue;
-    }
-    const colonIdx = trimmed.indexOf(':');
-    if (colonIdx === -1) continue;
-    const key = trimmed.slice(0, colonIdx).trim();
-    let val = trimmed.slice(colonIdx + 1).trim();
-    if (indent === 0 && val === '') {
-      root[key] = {};
-      section = root[key];
-      currentListKey = null;
-      continue;
-    }
-    if (val === '') {
-      section[key] = [];
-      currentListKey = key;
-      continue;
-    }
-    currentListKey = null;
-    if (val === '[]') section[key] = [];
-    else if (val === 'true') section[key] = true;
-    else if (val === 'false') section[key] = false;
-    else if (/^-?\d+(\.\d+)?$/.test(val)) section[key] = Number(val);
-    else {
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
-      section[key] = val;
-    }
-  }
-  return root;
-}
+const yaml = require('js-yaml');
+const JavaScriptObfuscator = require('javascript-obfuscator');
 
 const rootDir = process.cwd();
 
-function resolveInput(relSrc, relRoot) {
-  const p1 = path.join(rootDir, relSrc);
-  if (fs.existsSync(p1)) return p1;
-  const p2 = path.join(rootDir, relRoot);
-  if (fs.existsSync(p2)) return p2;
-  throw new Error(`No se encontró ${relSrc} ni ${relRoot}`);
+function findFileInsensitive(targetName, optional = false) {
+  const lower = targetName.toLowerCase();
+  const dirs = [path.join(rootDir, 'src'), rootDir];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.toLowerCase() === lower) {
+        return path.join(dir, entry);
+      }
+    }
+  }
+  if (optional) return null;
+  throw new Error(`No se encontró ${targetName} ni en src/ ni en la raíz.`);
 }
 
-const cfgPath = path.join(rootDir, 'config.yml');
-const cfg = fs.existsSync(cfgPath)
-  ? parseSimpleYaml(fs.readFileSync(cfgPath, 'utf8'))
-  : { defaults: { allowedDomains: [], blockDirect: true, rotationHours: 4, graceMinutes: 90, tokenizeOutgoing: true, tokenParam: 't', binBlockSize: 2048 }, security: { requireMasterSecret: true }, build: { obfuscate: true } };
-
+const cfgPath = findFileInsensitive('config.yml', true);
+const cfg = cfgPath ? (yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {}) : {};
 const masterSecret = (process.env.MASTER_SECRET || '').trim();
+
 if (cfg.security?.requireMasterSecret && !masterSecret) {
   console.error('Falta el Secret MASTER_SECRET en GitHub Actions.');
   process.exit(1);
@@ -172,11 +136,16 @@ function buildChannelBin(slug, rawCode, domains, allowDirect) {
 function obfuscateHtml(html) {
   if (!cfg.build?.obfuscate) return html;
   return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
-    const key = crypto.randomBytes(32);
-    const buf = Buffer.from(js, 'utf8');
-    const out = Buffer.allocUnsafe(buf.length);
-    for (let i = 0; i < buf.length; i++) out[i] = buf[i] ^ key[i % key.length];
-    return `<script>(function(){var d=function(s){var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;};var p=d("${out.toString('base64')}"),k=d("${key.toString('base64')}");for(var i=0;i<p.length;i++)p[i]^=k[i%k.length];(0,eval)(new TextDecoder().decode(p));})();</script>`;
+    const out = JavaScriptObfuscator.obfuscate(js, {
+      compact: true,
+      controlFlowFlattening: true,
+      controlFlowFlatteningThreshold: 0.5,
+      stringArray: true,
+      stringArrayEncoding: ['base64'],
+      splitStrings: true,
+      selfDefending: false
+    }).getObfuscatedCode();
+    return `<script>${out}</script>`;
   });
 }
 
@@ -193,7 +162,7 @@ const watchConfig = {
   blockDirect: Boolean(cfg.defaults?.blockDirect ?? true)
 };
 
-let watchHtml = fs.readFileSync(resolveInput('src/watch.html', 'watch.html'), 'utf8');
+let watchHtml = fs.readFileSync(findFileInsensitive('watch.html'), 'utf8');
 watchHtml = watchHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(watchConfig));
 fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml), 'utf8');
 
@@ -205,7 +174,7 @@ const panelConfig = {
   ownerPasskey
 };
 
-let indexHtml = fs.readFileSync(resolveInput('src/index.html', 'index.html'), 'utf8');
+let indexHtml = fs.readFileSync(findFileInsensitive('index.html'), 'utf8');
 indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(panelConfig));
 fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml), 'utf8');
 
