@@ -13,7 +13,6 @@ if (cfg.security?.requireMasterSecret && !masterSecret) {
   process.exit(1);
 }
 
-// --- Descifrar vault.bin (PBKDF2 150k + AES-256-GCM + AAD) ---
 function decryptVaultBin(buf, secret) {
   if (buf.length < 48 || buf.subarray(0, 4).toString('ascii') !== 'ELCB') {
     throw new Error('vault.bin inválido o corrupto.');
@@ -41,11 +40,10 @@ if (fs.existsSync(ownerFile)) {
   try { ownerPasskey = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); } catch {}
 }
 
-const allowedDomains = Array.isArray(store.domains) && store.domains.length
+const allowedDomains = Array.isArray(store.domains)
   ? store.domains
   : (cfg.defaults?.allowedDomains || []);
 
-// --- Rotating Key cada 4h + gracia anti-caída ---
 const rotationHours = Number(cfg.defaults?.rotationHours ?? 4);
 const graceMinutes = Number(cfg.defaults?.graceMinutes ?? 90);
 const windowMs = rotationHours * 3600 * 1000;
@@ -79,7 +77,6 @@ function tokenizeOutgoingCode(rawHtml, epochKey, ep, exp, paramName) {
   );
 }
 
-// --- Empaquetador Binario Protegido por Canal ---
 function buildChannelBin(slug, rawCode, domains, allowDirect) {
   const binNonce = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
@@ -93,12 +90,10 @@ function buildChannelBin(slug, rawCode, domains, allowDirect) {
   const headerLen = 15;
   const contentLen = headerLen + domainsBuf.length + codeBuf.length;
 
-  // Padding en bloques fijos (ej. 2048 bytes) para ocultar tamaño real del canal
   const blockSize = Math.max(512, Number(cfg.defaults?.binBlockSize ?? 2048));
   const paddedLen = Math.ceil(contentLen / blockSize) * blockSize;
   const plain = Buffer.alloc(paddedLen);
 
-  // Header binario: [0..8] exp (hi/lo uint32BE), [8] flags, [9..11] domainsLen, [11..15] codeLen
   const hi = Math.floor(expiresAt / 4294967296);
   const lo = expiresAt >>> 0;
   plain.writeUInt32BE(hi, 0);
@@ -118,7 +113,6 @@ function buildChannelBin(slug, rawCode, domains, allowDirect) {
   const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
 
-  // Archivo .bin final: [0..4] epochMagic + [4..20] binNonce + [20..32] iv + [32..] cipher+tag
   return Buffer.concat([epochMagic, binNonce, iv, enc, tag]);
 }
 
@@ -185,7 +179,6 @@ for (const ch of channels) {
     !(cfg.defaults?.blockDirect ?? true)
   );
 
-  // Nombre opaco rotativo por canal (cambia cada 4 horas)
   const binId = crypto
     .createHmac('sha256', rotatingKey)
     .update(`bin:${safeSlug}`)
