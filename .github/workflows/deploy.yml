@@ -24,6 +24,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -37,22 +38,28 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node24-deps-${{ hashFiles('package.json') }}
 
-      - name: Instalar dependencias (solo si no hay caché)
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=60000
+      - name: Instalar dependencias (si no hay caché válido)
+        run: |
+          if [ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ] || [ ! -d "node_modules/js-yaml" ] || [ ! -d "node_modules/javascript-obfuscator" ]; then
+            npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=60000
+          fi
 
       - name: Compilar .bin cifrados y Rotating Key 4h
         env:
           MASTER_SECRET: ${{ secrets.MASTER_SECRET }}
           KEY_VERSION: ${{ inputs.key_version || (github.event_name == 'workflow_dispatch' && github.run_id || '') }}
         run: |
-          SCRIPT=$(find . -maxdepth 2 -iname "build.js" | head -n 1)
+          set -e
+          SCRIPT=$(find . -maxdepth 3 -not -path '*/node_modules/*' -not -path '*/.git/*' -iname "build.js" | head -n 1)
           if [ -z "$SCRIPT" ]; then
-            echo "No se encontro build.js:"
-            ls -la
+            echo "No se encontró build.js en el repositorio:"
+            find . -maxdepth 3 -not -path '*/node_modules/*' -not -path '*/.git/*'
             exit 1
           fi
+          echo "Ejecutando: $SCRIPT"
           node "$SCRIPT"
+          test -f ./dist/index.html
+          test -f ./dist/watch.html
 
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
@@ -64,6 +71,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: build
     steps:
       - id: deployment
