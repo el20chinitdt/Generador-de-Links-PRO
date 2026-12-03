@@ -61,6 +61,7 @@ const allowedDomains = Array.isArray(store.domains)
   ? store.domains
   : (cfg.defaults?.allowedDomains || []);
 
+const blockDirect = Boolean(cfg.defaults?.blockDirect ?? true);
 const rotationHours = Number(cfg.defaults?.rotationHours ?? 4);
 const graceMinutes = Number(cfg.defaults?.graceMinutes ?? 90);
 const windowMs = rotationHours * 3600 * 1000;
@@ -94,12 +95,13 @@ function tokenizeOutgoingCode(rawHtml, epochKey, ep, exp, paramName) {
   );
 }
 
-function buildChannelBin(slug, rawCode, domains, allowDirect) {
+// Empaqueta cada .bin atado criptográficamente al dominio permitido
+function buildDomainBoundBin(slug, boundDomain, rawCode, domains, allowDirect) {
   const binNonce = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
   const perBinKey = crypto
     .createHmac('sha256', rotatingKey)
-    .update(Buffer.concat([Buffer.from(`${slug}|`, 'utf8'), binNonce]))
+    .update(Buffer.concat([Buffer.from(`${slug}|${boundDomain}|`, 'utf8'), binNonce]))
     .digest();
 
   const domainsBuf = Buffer.from(JSON.stringify(domains), 'utf8');
@@ -126,7 +128,7 @@ function buildChannelBin(slug, rawCode, domains, allowDirect) {
   }
 
   const cipher = crypto.createCipheriv('aes-256-gcm', perBinKey, iv);
-  cipher.setAAD(Buffer.from(`${epochId}|${slug}`, 'utf8'));
+  cipher.setAAD(Buffer.from(`${epochId}|${slug}|${boundDomain}`, 'utf8'));
   const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
 
@@ -139,10 +141,15 @@ function obfuscateHtml(html) {
     const out = JavaScriptObfuscator.obfuscate(js, {
       compact: true,
       controlFlowFlattening: true,
-      controlFlowFlatteningThreshold: 0.5,
+      controlFlowFlatteningThreshold: 0.6,
+      numbersToExpressions: true,
+      simplify: true,
       stringArray: true,
-      stringArrayEncoding: ['base64'],
+      stringArrayEncoding: ['rc4'],
+      stringArrayThreshold: 0.85,
       splitStrings: true,
+      splitStringsChunkLength: 8,
+      renameGlobals: false,
       selfDefending: false
     }).getObfuscatedCode();
     return `<script>${out}</script>`;
@@ -159,7 +166,7 @@ const watchConfig = {
   fp: keyFingerprint,
   exp: expiresAt,
   allowedDomains,
-  blockDirect: Boolean(cfg.defaults?.blockDirect ?? true)
+  blockDirect
 };
 
 let watchHtml = fs.readFileSync(findFileInsensitive('watch.html'), 'utf8');
@@ -179,6 +186,9 @@ indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(p
 fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml), 'utf8');
 
 const channels = Array.isArray(store.channels) ? store.channels : [];
+const targetDomains = allowedDomains.length > 0 ? allowedDomains : ['*'];
+if (!blockDirect) targetDomains.push('__direct__');
+
 let count = 0;
 
 for (const ch of channels) {
@@ -189,21 +199,24 @@ for (const ch of channels) {
     ? tokenizeOutgoingCode(ch.code, rotatingKey, epochId, expiresAt, cfg.defaults?.tokenParam || 't')
     : String(ch.code);
 
-  const binBuf = buildChannelBin(
-    safeSlug,
-    rawCode,
-    allowedDomains,
-    !(cfg.defaults?.blockDirect ?? true)
-  );
+  for (const dom of targetDomains) {
+    const binBuf = buildDomainBoundBin(
+      safeSlug,
+      dom,
+      rawCode,
+      allowedDomains,
+      !blockDirect
+    );
 
-  const binId = crypto
-    .createHmac('sha256', rotatingKey)
-    .update(`bin:${safeSlug}`)
-    .digest('hex')
-    .slice(0, 32);
+    const binId = crypto
+      .createHmac('sha256', rotatingKey)
+      .update(`bin:${safeSlug}|${dom}`)
+      .digest('hex')
+      .slice(0, 32);
 
-  fs.writeFileSync(path.join(binsDir, `${binId}.bin`), binBuf);
-  count++;
+    fs.writeFileSync(path.join(binsDir, `${binId}.bin`), binBuf);
+    count++;
+  }
 }
 
 console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${count} | Dominios: ${allowedDomains.length}`);
