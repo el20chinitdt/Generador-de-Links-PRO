@@ -1,11 +1,52 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const yaml = require('js-yaml');
-const JavaScriptObfuscator = require('javascript-obfuscator');
+
+function parseSimpleYaml(text) {
+  const root = {};
+  let section = root;
+  let currentListKey = null;
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const clean = rawLine.replace(/^\s*#.*$/, '');
+    if (!clean.trim()) continue;
+    const indent = rawLine.search(/\S/);
+    const trimmed = clean.trim();
+    if (trimmed.startsWith('- ') && currentListKey && Array.isArray(section[currentListKey])) {
+      let v = trimmed.slice(2).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+      section[currentListKey].push(v);
+      continue;
+    }
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx === -1) continue;
+    const key = trimmed.slice(0, colonIdx).trim();
+    let val = trimmed.slice(colonIdx + 1).trim();
+    if (indent === 0 && val === '') {
+      root[key] = {};
+      section = root[key];
+      currentListKey = null;
+      continue;
+    }
+    if (val === '') {
+      section[key] = [];
+      currentListKey = key;
+      continue;
+    }
+    currentListKey = null;
+    if (val === '[]') section[key] = [];
+    else if (val === 'true') section[key] = true;
+    else if (val === 'false') section[key] = false;
+    else if (/^-?\d+(\.\d+)?$/.test(val)) section[key] = Number(val);
+    else {
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+      section[key] = val;
+    }
+  }
+  return root;
+}
 
 const rootDir = path.join(__dirname, '..');
-const cfg = yaml.load(fs.readFileSync(path.join(rootDir, 'config.yml'), 'utf8')) || {};
+const cfg = parseSimpleYaml(fs.readFileSync(path.join(rootDir, 'config.yml'), 'utf8'));
 const masterSecret = (process.env.MASTER_SECRET || '').trim();
 
 if (cfg.security?.requireMasterSecret && !masterSecret) {
@@ -116,19 +157,15 @@ function buildChannelBin(slug, rawCode, domains, allowDirect) {
   return Buffer.concat([epochMagic, binNonce, iv, enc, tag]);
 }
 
+// Ofuscación nativa XOR + Base64 por cada build (sin librerías externas)
 function obfuscateHtml(html) {
   if (!cfg.build?.obfuscate) return html;
   return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
-    const out = JavaScriptObfuscator.obfuscate(js, {
-      compact: true,
-      controlFlowFlattening: true,
-      controlFlowFlatteningThreshold: 0.5,
-      stringArray: true,
-      stringArrayEncoding: ['base64'],
-      splitStrings: true,
-      selfDefending: false
-    }).getObfuscatedCode();
-    return `<script>${out}</script>`;
+    const key = crypto.randomBytes(32);
+    const buf = Buffer.from(js, 'utf8');
+    const out = Buffer.allocUnsafe(buf.length);
+    for (let i = 0; i < buf.length; i++) out[i] = buf[i] ^ key[i % key.length];
+    return `<script>(function(){var d=function(s){var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;};var p=d("${out.toString('base64')}"),k=d("${key.toString('base64')}");for(var i=0;i<p.length;i++)p[i]^=k[i%k.length];(0,eval)(new TextDecoder().decode(p));})();</script>`;
   });
 }
 
