@@ -1,7 +1,5 @@
 defaults:
-  allowedDomains:
-    - "tudominio.com"
-    - "tuusuario.github.io"
+  allowedDomains: []
   blockDirect: true
   rotationHours: 4
   graceMinutes: 90
