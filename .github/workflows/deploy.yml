@@ -29,6 +29,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+
+      - name: Cache de dependencias (node_modules)
+        id: cache-deps
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node24-deps-${{ hashFiles('package.json') }}
+
+      - name: Instalar dependencias (solo si no hay caché)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=60000
+
       - name: Compilar .bin cifrados y Rotating Key 4h
         env:
           MASTER_SECRET: ${{ secrets.MASTER_SECRET }}
@@ -41,6 +53,7 @@ jobs:
             exit 1
           fi
           node "$SCRIPT"
+
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
