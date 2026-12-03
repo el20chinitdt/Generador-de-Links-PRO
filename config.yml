@@ -1,0 +1,16 @@
+defaults:
+  allowedDomains:
+    - "tudominio.com"
+    - "tuusuario.github.io"
+  blockDirect: true
+  rotationHours: 4
+  graceMinutes: 90
+  tokenizeOutgoing: true
+  tokenParam: "t"
+  binBlockSize: 2048
+
+security:
+  requireMasterSecret: true
+
+build:
+  obfuscate: true
