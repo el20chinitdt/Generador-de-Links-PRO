@@ -34,15 +34,13 @@ jobs:
           MASTER_SECRET: ${{ secrets.MASTER_SECRET }}
           KEY_VERSION: ${{ inputs.key_version || (github.event_name == 'workflow_dispatch' && github.run_id || '') }}
         run: |
-          if [ -f scripts/build.js ]; then
-            node scripts/build.js
-          elif [ -f build.js ]; then
-            node build.js
-          else
-            echo "No se encontro build.js. Archivos en el repo:"
+          SCRIPT=$(find . -maxdepth 2 -iname "build.js" | head -n 1)
+          if [ -z "$SCRIPT" ]; then
+            echo "No se encontro build.js:"
             ls -la
             exit 1
           fi
+          node "$SCRIPT"
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
