@@ -25,13 +25,14 @@
     .btn-sec{background:var(--nested);color:var(--tx);border:1px solid var(--bd)}
     .btn-warn{background:rgba(255,92,124,.15);color:#ff7a95;border:1px solid rgba(255,92,124,.4)}
     .auth-box{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-    .auth-card{width:100%;max-width:410px;background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:24px;display:flex;flex-direction:column;gap:12px}
+    .auth-card{width:100%;max-width:440px;background:var(--panel);border:1px solid var(--bd);border-radius:14px;padding:24px;display:flex;flex-direction:column;gap:12px}
     .ch-item{display:flex;justify-content:space-between;align-items:center;padding:9px 11px;border-radius:8px;background:var(--nested);border:1px solid var(--bd);font-size:12px;gap:8px}
     .app{width:100%;max-width:1000px;margin:0 auto;padding:0;border-radius:10px;overflow:visible}
     .player{position:relative;width:100%;height:0;padding-top:56.25%;background:#000;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px #000}
     .player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0;display:block;border-radius:10px}
     .status{font-size:12px;color:var(--ac);min-height:16px}
     .err{font-size:12px;color:#ff5c7c}
+    .pill{font-size:10px;padding:2px 6px;border-radius:5px;background:rgba(0,242,254,.12);color:var(--ac);font-family:monospace}
   </style>
 </head>
 <body>
@@ -41,12 +42,20 @@
       <h1>El Chini — Seguridad WebAuthn</h1>
       <p style="margin:0;font-size:13px;color:var(--mu)" id="auth-desc">Verificá tu identidad con Passkey FIDO2.</p>
       <div id="fallback-pin-wrap" class="hidden">
-        <label>PIN local (tu autenticador no soporta extensión PRF)</label>
-        <input type="password" id="fallback-pin" autocomplete="off" placeholder="PIN para cifrar la bóveda" />
+        <label>PIN local (tu dispositivo no soporta extensión PRF)</label>
+        <input type="password" id="fallback-pin" autocomplete="off" placeholder="PIN para cifrar la bóveda local" />
       </div>
       <div class="err" id="auth-err"></div>
       <button class="btn" id="btn-webauthn-login" type="button">Desbloquear con Passkey</button>
       <button class="btn btn-sec" id="btn-webauthn-register" type="button">Registrar Passkey (FIDO2)</button>
+
+      <hr style="border:0;border-top:1px solid var(--bd);width:100%;margin:4px 0">
+      <button class="btn btn-sec" id="btn-tech-enroll" type="button" style="font-size:12px">Soy técnico: generar solicitud de Passkey</button>
+      <div id="tech-enroll-wrap" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+        <label>Mandale este texto al dueño para que te autorice:</label>
+        <textarea id="tech-enroll-out" readonly style="min-height:95px;font-size:11px"></textarea>
+        <button class="btn btn-sec" id="btn-copy-tech-req" type="button" style="font-size:12px">Copiar solicitud</button>
+      </div>
     </div>
   </div>
 
@@ -89,6 +98,17 @@
 
         <div class="title" style="margin-top:4px">Canales activos (<span id="ch-count">0</span>)</div>
         <div id="ch-list" style="display:flex;flex-direction:column;gap:6px"></div>
+
+        <hr style="border:0;border-top:1px solid var(--bd);width:100%">
+        <div class="title">4. Accesos al Panel (Dueño + Técnicos de Guardia)</div>
+        <div class="row">
+          <div><label>Nombre / Etiqueta del técnico</label><input id="pk-label" autocomplete="off" placeholder="Ej: Técnico Guardia 1" /></div>
+          <div style="display:flex;align-items:end">
+            <button class="btn btn-sec" id="btn-add-passkey" type="button" style="width:100%">Agregar y Guardar en GitHub</button>
+          </div>
+        </div>
+        <div><label>Pegá el JSON que te pasó el técnico</label><textarea id="pk-json" style="min-height:70px;font-size:11px" placeholder='{"id":"...","spki":"...","alg":-7,...}'></textarea></div>
+        <div id="pk-list" style="display:flex;flex-direction:column;gap:6px"></div>
       </div>
 
       <div class="card">
@@ -114,6 +134,7 @@
       const CFG = /*__CHINI_CONFIG__*/null || { ep:'-', fp:'-', exp:0, ownerPasskey:null };
       const LS_CRED = 'chini_webauthn_cred_v2';
       const LS_VAULT = 'chini_webauthn_vault_v2';
+      const LS_COUNTS = 'chini_webauthn_counts_v1';
       const PRF_SALT = new TextEncoder().encode('ElChini#WebAuthn-PRF-Vault-v2');
 
       const authScreen = document.getElementById('auth-screen');
@@ -124,6 +145,8 @@
       const fallbackPin = document.getElementById('fallback-pin');
       const btnLogin = document.getElementById('btn-webauthn-login');
       const btnRegister = document.getElementById('btn-webauthn-register');
+      const techEnrollWrap = document.getElementById('tech-enroll-wrap');
+      const techEnrollOut = document.getElementById('tech-enroll-out');
 
       const ghRepo = document.getElementById('gh-repo');
       const ghBranch = document.getElementById('gh-branch');
@@ -137,9 +160,30 @@
       const outEmbed = document.getElementById('out-embed');
       const playerFrame = document.getElementById('playerFrame');
       const pubStatus = document.getElementById('pub-status');
+      const pkLabel = document.getElementById('pk-label');
+      const pkJson = document.getElementById('pk-json');
+      const pkListEl = document.getElementById('pk-list');
 
       let channels = [];
       let activeVaultKey = null;
+
+      function normalizePasskeyList(raw) {
+        if (!raw) return [];
+        const arr = Array.isArray(raw) ? raw : [raw];
+        return arr
+          .filter(c => c && typeof c.id === 'string' && typeof c.spki === 'string' && typeof c.alg === 'number')
+          .map((c, idx) => ({
+            label: String(c.label || (idx === 0 ? 'Dueño (Principal)' : `Técnico ${idx}`)).trim(),
+            id: c.id.trim(),
+            spki: c.spki.trim(),
+            alg: Number(c.alg),
+            prfEnabled: Boolean(c.prfEnabled),
+            signCount: Number(c.signCount || 0)
+          }));
+      }
+
+      let authorizedPasskeys = normalizePasskeyList(CFG.ownerPasskey);
+      const isOwnerLocked = () => authorizedPasskeys.length > 0;
 
       if (location.hostname.endsWith('.github.io')) {
         const user = location.hostname.split('.')[0];
@@ -202,7 +246,9 @@
         if ((flags & 0x01) === 0 || (flags & 0x04) === 0) throw new Error('Falta verificación biométrica/PIN (UV)');
 
         const signCount = new DataView(authData.buffer, authData.byteOffset + 33, 4).getUint32(0);
-        if (credMeta.signCount > 0 && signCount > 0 && signCount <= credMeta.signCount) {
+        const counts = JSON.parse(localStorage.getItem(LS_COUNTS) || '{}');
+        const lastCount = Math.max(Number(credMeta.signCount || 0), Number(counts[credMeta.id] || 0));
+        if (lastCount > 0 && signCount > 0 && signCount <= lastCount) {
           throw new Error('Posible credencial clonada (signCount)');
         }
 
@@ -221,6 +267,8 @@
           throw new Error('Algoritmo no soportado: ' + credMeta.alg);
         }
         if (!valid) throw new Error('Firma WebAuthn inválida');
+        counts[credMeta.id] = signCount;
+        localStorage.setItem(LS_COUNTS, JSON.stringify(counts));
         return signCount;
       }
 
@@ -272,83 +320,114 @@
         renderChannels();
       }
 
-      function getActiveCred() {
-        if (CFG.ownerPasskey) return CFG.ownerPasskey;
+      function getCandidateCreds() {
+        if (isOwnerLocked()) return authorizedPasskeys;
         const ls = localStorage.getItem(LS_CRED);
-        return ls ? JSON.parse(ls) : null;
+        return ls ? normalizePasskeyList(JSON.parse(ls)) : [];
       }
 
       function refreshAuthUi() {
-        const cred = getActiveCred();
-        if (CFG.ownerPasskey) {
+        const creds = getCandidateCreds();
+        if (isOwnerLocked()) {
           btnRegister.classList.add('hidden');
           btnRegister.disabled = true;
-          authDesc.textContent = 'Panel bloqueado al dueño. Verificá tu Passkey FIDO2.';
-        } else if (cred) {
+          btnLogin.classList.remove('hidden');
+          authDesc.textContent = `Panel bloqueado (${creds.length} Passkey${creds.length > 1 ? 's' : ''} autorizada${creds.length > 1 ? 's' : ''}). Verificá tu Passkey FIDO2.`;
+        } else if (creds.length > 0) {
           btnLogin.classList.remove('hidden');
         } else {
           btnLogin.classList.add('hidden');
           authDesc.textContent = 'Registrá tu Passkey FIDO2 para crear la bóveda.';
         }
-        if (cred && !cred.prfEnabled) fallbackWrap.classList.remove('hidden');
+        if (creds.length > 0 && creds.every(c => !c.prfEnabled)) fallbackWrap.classList.remove('hidden');
       }
       refreshAuthUi();
+
+      async function createPasskeyMeta() {
+        if (!window.PublicKeyCredential) throw new Error('Tu navegador no soporta WebAuthn.');
+        const challenge = crypto.getRandomValues(new Uint8Array(32));
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge,
+            rp: { name: 'Producciones El Chini', id: location.hostname },
+            user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'admin@elchini', displayName: 'Admin El Chini' },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+            authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+            timeout: 60000,
+            attestation: 'none',
+            extensions: { prf: {} }
+          }
+        });
+        const spkiBuf = cred.response.getPublicKey();
+        const alg = cred.response.getPublicKeyAlgorithm();
+        if (!spkiBuf) throw new Error('El navegador no devolvió la clave pública SPKI.');
+        const prfEnabled = Boolean(cred.getClientExtensionResults()?.prf?.enabled);
+        return { id: b64u(cred.rawId), spki: b64u(spkiBuf), alg, prfEnabled, signCount: 0 };
+      }
 
       btnRegister.addEventListener('click', async () => {
         authErr.textContent = '';
         try {
-          if (CFG.ownerPasskey) throw new Error('Registro bloqueado: el panel ya tiene un dueño fijado.');
-          if (!window.PublicKeyCredential) throw new Error('Tu navegador no soporta WebAuthn.');
-          const challenge = crypto.getRandomValues(new Uint8Array(32));
-          const cred = await navigator.credentials.create({
-            publicKey: {
-              challenge,
-              rp: { name: 'Producciones El Chini', id: location.hostname },
-              user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'admin@elchini', displayName: 'Admin El Chini' },
-              pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-              authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
-              timeout: 60000,
-              attestation: 'none',
-              extensions: { prf: {} }
-            }
-          });
-          const spkiBuf = cred.response.getPublicKey();
-          const alg = cred.response.getPublicKeyAlgorithm();
-          if (!spkiBuf) throw new Error('El navegador no devolvió la clave pública SPKI.');
-
-          const prfEnabled = Boolean(cred.getClientExtensionResults()?.prf?.enabled);
-          const meta = { id: b64u(cred.rawId), spki: b64u(spkiBuf), alg, prfEnabled, signCount: 0 };
+          if (isOwnerLocked()) throw new Error('Registro bloqueado: el panel ya tiene dueño fijado.');
+          const meta = await createPasskeyMeta();
           localStorage.setItem(LS_CRED, JSON.stringify(meta));
           localStorage.removeItem(LS_VAULT);
-          if (!prfEnabled) fallbackWrap.classList.remove('hidden');
+          if (!meta.prfEnabled) fallbackWrap.classList.remove('hidden');
           btnLogin.classList.remove('hidden');
           authErr.style.color = '#38ef7d';
-          authErr.textContent = `Passkey registrada (${prfEnabled ? 'Hardware PRF' : 'Firma FIDO2'}). Ahora desbloqueá.`;
+          authErr.textContent = `Passkey registrada (${meta.prfEnabled ? 'Hardware PRF' : 'Firma FIDO2'}). Ahora desbloqueá.`;
         } catch (e) {
           authErr.style.color = '#ff5c7c';
           authErr.textContent = e.message;
         }
       });
 
+      document.getElementById('btn-tech-enroll').addEventListener('click', async () => {
+        authErr.textContent = '';
+        try {
+          const meta = await createPasskeyMeta();
+          techEnrollOut.value = JSON.stringify(meta);
+          techEnrollWrap.classList.remove('hidden');
+          authErr.style.color = '#38ef7d';
+          authErr.textContent = 'Solicitud generada. Copiala y mandásela al dueño para que te autorice.';
+        } catch (e) {
+          authErr.style.color = '#ff5c7c';
+          authErr.textContent = e.message;
+        }
+      });
+
+      document.getElementById('btn-copy-tech-req').addEventListener('click', async () => {
+        if (!techEnrollOut.value) return;
+        await navigator.clipboard.writeText(techEnrollOut.value);
+        authErr.style.color = '#38ef7d';
+        authErr.textContent = 'Solicitud copiada al portapapeles.';
+      });
+
       btnLogin.addEventListener('click', async () => {
         authErr.style.color = '#ff5c7c';
         authErr.textContent = '';
         try {
-          const credMeta = getActiveCred();
-          if (!credMeta) throw new Error('Primero registrá una Passkey.');
+          const creds = getCandidateCreds();
+          if (creds.length === 0) throw new Error('Primero registrá una Passkey.');
           const challenge = crypto.getRandomValues(new Uint8Array(32));
+          const anyPrf = creds.some(c => c.prfEnabled);
           const assertion = await navigator.credentials.get({
             publicKey: {
               challenge,
               rpId: location.hostname,
-              allowCredentials: [{ type: 'public-key', id: u8FromB64u(credMeta.id) }],
+              allowCredentials: creds.map(c => ({ type: 'public-key', id: u8FromB64u(c.id) })),
               userVerification: 'required',
               timeout: 60000,
-              extensions: credMeta.prfEnabled ? { prf: { eval: { first: PRF_SALT } } } : {}
+              extensions: anyPrf ? { prf: { eval: { first: PRF_SALT } } } : {}
             }
           });
+
+          const usedId = b64u(assertion.rawId);
+          const credMeta = creds.find(c => c.id === usedId);
+          if (!credMeta) throw new Error('Passkey no autorizada en este panel.');
+
           const newCount = await verifyWebAuthnAssertion(assertion, challenge, credMeta);
-          if (!CFG.ownerPasskey) {
+          if (!isOwnerLocked()) {
             credMeta.signCount = newCount;
             localStorage.setItem(LS_CRED, JSON.stringify(credMeta));
           }
@@ -358,8 +437,9 @@
             activeVaultKey = await deriveVaultKeyFromPrf(new Uint8Array(prfOut));
             localStorage.setItem(LS_VAULT, JSON.stringify({ ...(JSON.parse(localStorage.getItem(LS_VAULT) || '{}')), mode: 'prf' }));
           } else {
+            fallbackWrap.classList.remove('hidden');
             const pin = fallbackPin.value;
-            if (!pin) throw new Error('Ingresá tu PIN local.');
+            if (!pin) throw new Error('Tu dispositivo no usó PRF. Ingresá un PIN local abajo y volvé a tocar Desbloquear.');
             const existing = JSON.parse(localStorage.getItem(LS_VAULT) || '{}');
             const salt = existing.salt ? u8FromB64u(existing.salt) : crypto.getRandomValues(new Uint8Array(16));
             activeVaultKey = await deriveVaultKeyFromPin(pin, salt);
@@ -367,6 +447,7 @@
           }
 
           await loadVault().catch(() => { throw new Error('PIN incorrecto.'); });
+          renderPasskeys();
           authScreen.classList.add('hidden');
           panelUi.classList.remove('hidden');
         } catch (e) {
@@ -403,6 +484,38 @@
           btns.append(bUse, bDel);
           row.append(name, btns);
           chListEl.appendChild(row);
+        }
+      }
+
+      async function saveOwnerAuthList() {
+        const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim();
+        if (!repo || !pat) throw new Error('Completá Repo y PAT para guardar los accesos.');
+        const bytes = new TextEncoder().encode(JSON.stringify(authorizedPasskeys, null, 2));
+        await ghPutBytes(repo, branch, pat, 'owner-auth.json', bytes, 'Update authorized WebAuthn Passkeys');
+      }
+
+      function renderPasskeys() {
+        pkListEl.innerHTML = '';
+        const list = authorizedPasskeys.length > 0 ? authorizedPasskeys : getCandidateCreds();
+        for (const pk of list) {
+          const row = document.createElement('div'); row.className = 'ch-item';
+          const info = document.createElement('div'); info.style.display = 'flex'; info.style.alignItems = 'center'; info.style.gap = '8px'; info.style.flexWrap = 'wrap';
+          const lbl = document.createElement('span'); lbl.textContent = pk.label || 'Passkey'; lbl.style.fontWeight = '700';
+          const tag = document.createElement('span'); tag.className = 'pill'; tag.textContent = `${pk.prfEnabled ? 'PRF' : 'FIDO2'} · ${pk.id.slice(0, 8)}...`;
+          info.append(lbl, tag);
+
+          const bDel = document.createElement('button'); bDel.className = 'btn btn-warn'; bDel.textContent = 'Revocar'; bDel.style.padding = '4px 9px';
+          bDel.onclick = async () => {
+            try {
+              if (authorizedPasskeys.length <= 1) return alert('No podés revocar la última Passkey o te quedás sin acceso.');
+              authorizedPasskeys = authorizedPasskeys.filter(x => x.id !== pk.id);
+              renderPasskeys();
+              await saveOwnerAuthList();
+              pubStatus.textContent = `Passkey "${pk.label}" revocada en owner-auth.json (~45s en aplicarse).`;
+            } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+          };
+          row.append(info, bDel);
+          pkListEl.appendChild(row);
         }
       }
 
@@ -547,12 +660,37 @@
 
       document.getElementById('btn-lock-owner').addEventListener('click', async () => {
         try {
-          const cred = getActiveCred();
-          const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim();
-          if (!cred || !repo || !pat) throw new Error('Necesitás Passkey, Repo y PAT.');
-          const bytes = new TextEncoder().encode(JSON.stringify(cred, null, 2));
-          await ghPutBytes(repo, branch, pat, 'owner-auth.json', bytes, 'Lock owner WebAuthn Passkey');
-          pubStatus.textContent = 'Passkey fijada como dueña en owner-auth.json.';
+          const ls = localStorage.getItem(LS_CRED);
+          const localCreds = ls ? normalizePasskeyList(JSON.parse(ls)) : [];
+          if (authorizedPasskeys.length === 0 && localCreds.length > 0) {
+            authorizedPasskeys = localCreds;
+          }
+          if (authorizedPasskeys.length === 0) throw new Error('Necesitás una Passkey registrada.');
+          await saveOwnerAuthList();
+          renderPasskeys();
+          pubStatus.textContent = 'Passkey fijada en owner-auth.json.';
+        } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-add-passkey').addEventListener('click', async () => {
+        try {
+          const parsed = JSON.parse(pkJson.value.trim());
+          const [clean] = normalizePasskeyList([parsed]);
+          if (!clean) throw new Error('JSON de Passkey inválido (falta id, spki o alg).');
+          clean.label = pkLabel.value.trim() || `Técnico ${authorizedPasskeys.length + 1}`;
+          if (authorizedPasskeys.length === 0) {
+            const ls = localStorage.getItem(LS_CRED);
+            if (ls) authorizedPasskeys = normalizePasskeyList(JSON.parse(ls));
+          }
+          if (authorizedPasskeys.some(x => x.id === clean.id)) {
+            throw new Error('Esa Passkey ya está autorizada.');
+          }
+          authorizedPasskeys.push(clean);
+          await saveOwnerAuthList();
+          renderPasskeys();
+          pkLabel.value = '';
+          pkJson.value = '';
+          pubStatus.textContent = `Técnico "${clean.label}" autorizado en owner-auth.json (~45s en aplicarse).`;
         } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
       });
 
