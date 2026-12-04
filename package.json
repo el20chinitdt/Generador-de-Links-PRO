@@ -1,12 +1,12 @@
 {
   "name": "el-chini-bin-rotator",
-  "version": "7.0.0",
+  "version": "8.0.0",
   "private": true,
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "build": "node scripts/build.js"
+    "build": "node -e \"const fs=require('fs'),p=require('path');for(const d of ['.','scripts','src']){if(fs.existsSync(d)){const f=fs.readdirSync(d).find(x=>x.toLowerCase()==='build.js');if(f){require(p.resolve(d,f));return;}}}console.error('No se encontro build.js');process.exit(1);\""
   },
   "dependencies": {
     "javascript-obfuscator": "^4.1.1",
