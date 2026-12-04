@@ -17,7 +17,8 @@
 <body>
   <script>
     (async () => {
-      const CFG = /*__CHINI_CONFIG__*/null || { rk:'', ep:'', exp:0, allowedDomains:[], blockDirect:true };
+      const CFG = /*__CHINI_CONFIG__*/null || { es:'', ep:'', exp:0, epk:'', edk:'', blockDirect:true };
+      const subtle = crypto.subtle;
 
       function showBlock(title, text) {
         document.body.innerHTML = '';
@@ -30,7 +31,7 @@
 
       const b64ToU8 = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return u; };
       const u8ToHex = u => Array.from(u, b => b.toString(16).padStart(2, '0')).join('');
-      const concatU8 = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a, 0); o.set(b, a.length); return o; };
+      const concatU8 = (...arrs) => { const o = new Uint8Array(arrs.reduce((a,b)=>a+b.length,0)); let p=0; for(const a of arrs){o.set(a,p);p+=a.length;} return o; };
 
       function normalizeHost(val) {
         return String(val || '')
@@ -41,26 +42,19 @@
           .split(':')[0];
       }
 
-      function findMatchedDomain(host, allowed) {
+      function getDomainCandidates(host) {
         host = normalizeHost(host);
-        if (!host || !Array.isArray(allowed) || allowed.length === 0) return null;
-        const hostNoWww = host.replace(/^www\./, '');
-        for (const raw of allowed) {
-          const d = normalizeHost(raw);
-          if (!d || d === '*') continue;
-          const dNoWww = d.replace(/^www\./, '');
-          if (
-            host === d ||
-            host.endsWith('.' + d) ||
-            hostNoWww === dNoWww
-          ) {
-            return d;
-          }
+        if (!host) return [];
+        const out = [host];
+        const parts = host.split('.');
+        for (let i = 1; i <= parts.length - 2; i++) {
+          out.push(parts.slice(i).join('.'));
         }
-        return null;
+        if (!host.startsWith('www.')) out.push('www.' + host);
+        return [...new Set(out)];
       }
 
-      function resolveAuthorizedContext(allowedList, allowDirect) {
+      function getContextAncestors(allowDirect) {
         if (!location.hostname || (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1')) {
           return { ok: false, reason: 'Conexión insegura no permitida.' };
         }
@@ -68,65 +62,49 @@
         const isEmbedded = window.self !== window.top;
         if (!isEmbedded) {
           if (!allowDirect) return { ok: false, reason: 'Este canal solo se reproduce dentro del sitio autorizado.' };
-          return { ok: true, boundDomain: '__direct__' };
+          return { ok: true, direct: true, ancestors: [] };
         }
 
-        if (!Array.isArray(allowedList) || allowedList.length === 0) {
-          return { ok: false, reason: 'No hay dominios autorizados configurados en el panel.' };
-        }
-
-        let parentHost = '';
+        const ancestors = [];
         if (location.ancestorOrigins && location.ancestorOrigins.length > 0) {
-          let verifiedHost = '';
-          let sawSelf = false;
           let sawOpaque = false;
-
           for (let i = 0; i < location.ancestorOrigins.length; i++) {
             const rawOrigin = location.ancestorOrigins[i];
             if (rawOrigin === 'null') { sawOpaque = true; continue; }
             let h = '';
-            try {
-              h = new URL(rawOrigin).hostname.toLowerCase();
-            } catch {
-              return { ok: false, reason: 'Origen inválido.' };
-            }
-            const isSelf = location.hostname && h === location.hostname.toLowerCase();
-            if (isSelf) sawSelf = true;
-
-            const matched = findMatchedDomain(h, allowedList);
-            if (!isSelf && !matched) {
-              return { ok: false, reason: 'Dominio contenedor no autorizado.' };
-            }
-            if (!verifiedHost && matched) verifiedHost = h;
+            try { h = normalizeHost(new URL(rawOrigin).hostname); } catch { return { ok: false, reason: 'Origen inválido.' }; }
+            if (!h) return { ok: false, reason: 'Origen inválido.' };
+            ancestors.push(h);
           }
-
-          if (!verifiedHost && sawSelf && !sawOpaque) verifiedHost = location.hostname.toLowerCase();
-          if (!verifiedHost) return { ok: false, reason: 'No se pudo verificar el dominio contenedor.' };
-          parentHost = verifiedHost;
+          if (ancestors.length === 0) {
+            return { ok: false, reason: 'No se pudo verificar el dominio contenedor.' };
+          }
+          if (sawOpaque && ancestors.every(h => h === normalizeHost(location.hostname))) {
+            return { ok: false, reason: 'Contexto sandbox no verificado.' };
+          }
         } else {
           if (!document.referrer) return { ok: false, reason: 'No se pudo verificar el dominio.' };
-          try { parentHost = new URL(document.referrer).hostname.toLowerCase(); } catch { return { ok: false, reason: 'Referrer inválido.' }; }
+          let h = '';
+          try { h = normalizeHost(new URL(document.referrer).hostname); } catch { return { ok: false, reason: 'Referrer inválido.' }; }
+          if (!h) return { ok: false, reason: 'Referrer inválido.' };
+          ancestors.push(h);
         }
 
-        const bound = findMatchedDomain(parentHost, allowedList);
-        if (!bound) return { ok: false, reason: 'Dominio no autorizado para embeber.' };
-        return { ok: true, boundDomain: bound };
+        return { ok: true, direct: false, ancestors };
       }
 
-      let rkBytes = null, perBinRaw = null, plain = null, buf = null, binNonce = null, iv = null, cipher = null;
+      const toWipe = [];
+      const track = u => { if (u instanceof Uint8Array) toWipe.push(u); return u; };
       const wipeMemory = () => {
-        CFG.rk = '';
-        if (rkBytes) rkBytes.fill(0);
-        if (perBinRaw) perBinRaw.fill(0);
-        if (plain) plain.fill(0);
-        if (buf) buf.fill(0);
-        if (binNonce) binNonce.fill(0);
-        if (iv) iv.fill(0);
-        if (cipher) cipher.fill(0);
+        CFG.es = '';
+        CFG.epk = '';
+        CFG.edk = '';
+        for (const u of toWipe) { try { u.fill(0); } catch {} }
+        toWipe.length = 0;
       };
 
-      const preCheck = resolveAuthorizedContext(CFG.allowedDomains, !CFG.blockDirect);
-      if (!preCheck.ok) { wipeMemory(); return showBlock('Acceso restringido', preCheck.reason); }
+      const ctx = getContextAncestors(!CFG.blockDirect);
+      if (!ctx.ok) { wipeMemory(); return showBlock('Acceso restringido', ctx.reason); }
 
       if (CFG.exp > 0 && Date.now() > CFG.exp) {
         wipeMemory();
@@ -140,36 +118,156 @@
       try {
         const enc = new TextEncoder();
         const dec = new TextDecoder();
-        const boundDomain = preCheck.boundDomain;
 
-        rkBytes = b64ToU8(CFG.rk);
-        const rkHmac = await crypto.subtle.importKey('raw', rkBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-
-        const binHash = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`bin:${slug}|${boundDomain}`)));
-        const binId = u8ToHex(binHash.slice(0, 16));
-        const expectedMagic = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, enc.encode(`magic:${CFG.ep}`))).slice(0, 4);
-
+        const esBytes = track(b64ToU8(CFG.es));
+        const esHmac = await subtle.importKey('raw', esBytes, { name: 'HMAC', hash: 'SHA-512' }, false, ['sign']);
+        const expectedMagic = track(new Uint8Array(await subtle.sign('HMAC', esHmac, enc.encode(`magic:${CFG.ep}`)))).slice(0, 4);
         const bust = Math.floor(Date.now() / 60000);
-        const resp = await fetch(`./bins/${binId}.bin?_=${bust}`, { cache: 'no-store' });
-        if (!resp.ok) throw new Error('Bin no encontrado');
 
-        buf = new Uint8Array(await resp.arrayBuffer());
-        if (buf.length < 48) throw new Error('Bin inválido');
-        for (let i = 0; i < 4; i++) {
-          if (buf[i] !== expectedMagic[i]) throw new Error('Rotación expirada');
+        async function fetchMatchingBin(candidates) {
+          for (const dom of candidates) {
+            const binHash = new Uint8Array(await subtle.sign('HMAC', esHmac, enc.encode(`bin:${CFG.ep}|${slug}|${dom}`)));
+            const binId = u8ToHex(binHash.slice(0, 16));
+            const resp = await fetch(`./bins/${binId}.bin?_=${bust}`, { cache: 'no-store' });
+            if (resp.ok) {
+              return { dom, arr: track(new Uint8Array(await resp.arrayBuffer())) };
+            }
+          }
+          return null;
         }
 
-        binNonce = buf.slice(4, 20);
-        iv = buf.slice(20, 32);
-        cipher = buf.slice(32);
+        async function hasAuthorizedBin(candidates) {
+          for (const dom of candidates) {
+            const binHash = new Uint8Array(await subtle.sign('HMAC', esHmac, enc.encode(`bin:${CFG.ep}|${slug}|${dom}`)));
+            const binId = u8ToHex(binHash.slice(0, 16));
+            const resp = await fetch(`./bins/${binId}.bin?_=${bust}`, { method: 'HEAD', cache: 'no-store' });
+            if (resp.ok) return true;
+          }
+          return false;
+        }
 
-        perBinRaw = new Uint8Array(await crypto.subtle.sign('HMAC', rkHmac, concatU8(enc.encode(`${slug}|${boundDomain}|`), binNonce)));
-        const aesKey = await crypto.subtle.importKey('raw', perBinRaw, 'AES-GCM', false, ['decrypt']);
-        plain = new Uint8Array(await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv, additionalData: enc.encode(`${CFG.ep}|${slug}|${boundDomain}`) },
-          aesKey,
-          cipher
-        ));
+        const primaryCandidates = ctx.direct ? ['__direct__'] : getDomainCandidates(ctx.ancestors[0]);
+        const found = await fetchMatchingBin(primaryCandidates);
+        if (!found) {
+          return showBlock('Acceso restringido', 'Dominio no autorizado o canal no publicado.');
+        }
+
+        const boundDomain = found.dom;
+        const buf = found.arr;
+
+        // Verificar también cualquier ancestro externo adicional
+        if (!ctx.direct && ctx.ancestors.length > 1) {
+          const selfHost = normalizeHost(location.hostname);
+          for (const outerHost of ctx.ancestors.slice(1)) {
+            if (outerHost === selfHost) continue;
+            if (boundDomain !== '__direct__' && (outerHost === boundDomain || outerHost.endsWith('.' + boundDomain))) continue;
+            const outerOk = await hasAuthorizedBin(getDomainCandidates(outerHost));
+            if (!outerOk) {
+              return showBlock('Acceso restringido', 'Dominio contenedor externo no autorizado.');
+            }
+          }
+        }
+
+        if (buf.length < 176) throw new Error('Bin inválido');
+        const bodyToSign = buf.subarray(0, buf.length - 96);
+        const ecdsaSig = buf.subarray(buf.length - 96);
+
+        for (let i = 0; i < 4; i++) {
+          if (bodyToSign[i] !== expectedMagic[i]) throw new Error('Rotación expirada');
+        }
+
+        // 1. Verificar firma asimétrica ECDSA P-384 + SHA-512
+        const ecdsaPubKey = await subtle.importKey(
+          'spki',
+          track(b64ToU8(CFG.epk)),
+          { name: 'ECDSA', namedCurve: 'P-384' },
+          false,
+          ['verify']
+        );
+        const sigInput = track(concatU8(enc.encode(`${CFG.ep}|${slug}|${boundDomain}|`), bodyToSign));
+        const sigOk = await subtle.verify({ name: 'ECDSA', hash: 'SHA-512' }, ecdsaPubKey, ecdsaSig, sigInput);
+        if (!sigOk) throw new Error('Firma ECDSA inválida');
+
+        const binNonce1 = bodyToSign.subarray(4, 20);
+        const binNonce2 = bodyToSign.subarray(20, 36);
+        const binSalt3 = bodyToSign.subarray(36, 52);
+        const gcmIv = bodyToSign.subarray(52, 64);
+        const outerCipherAndTag = bodyToSign.subarray(64);
+
+        // 2. Triple KDF: HMAC-SHA512 -> PBKDF2-SHA512 (80k) -> HKDF-SHA512
+        const k1Msg = track(concatU8(enc.encode(`k1|${CFG.ep}|${slug}|${boundDomain}|`), binNonce1));
+        const step1 = track(new Uint8Array(await subtle.sign('HMAC', esHmac, k1Msg)));
+
+        const pbkdfKey = await subtle.importKey('raw', step1, 'PBKDF2', false, ['deriveBits']);
+        const step2 = track(new Uint8Array(await subtle.deriveBits(
+          { name: 'PBKDF2', salt: binNonce2, iterations: 80000, hash: 'SHA-512' },
+          pbkdfKey,
+          512
+        )));
+
+        const hkdfBase = await subtle.importKey('raw', step2, 'HKDF', false, ['deriveBits']);
+        const kekBytes = track(new Uint8Array(await subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-512', salt: binSalt3, info: enc.encode('l2:aes-256-kw') },
+          hkdfBase, 256
+        )));
+        const outerGcmBytes = track(new Uint8Array(await subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-512', salt: binSalt3, info: enc.encode('l3:aes-256-gcm') },
+          hkdfBase, 256
+        )));
+        const innerMixSalt = track(new Uint8Array(await subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-512', salt: binSalt3, info: enc.encode('l1:mix-salt') },
+          hkdfBase, 256
+        )));
+
+        // 3. Descifrar capa externa AES-256-GCM con AAD
+        const gcmKeyObj = await subtle.importKey('raw', outerGcmBytes, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+        const outerPlain = track(new Uint8Array(await subtle.decrypt(
+          { name: 'AES-GCM', iv: gcmIv, additionalData: enc.encode(`${CFG.ep}|${slug}|${boundDomain}`), tagLength: 128 },
+          gcmKeyObj,
+          outerCipherAndTag
+        )));
+
+        const outerView = new DataView(outerPlain.buffer, outerPlain.byteOffset, outerPlain.byteLength);
+        const wrappedCkLen = outerView.getUint16(0, false);
+        const binPrivLen = outerView.getUint16(2, false);
+        let off = 4;
+        const wrappedCk = outerPlain.subarray(off, off + wrappedCkLen); off += wrappedCkLen;
+        const binPrivPkcs8 = outerPlain.subarray(off, off + binPrivLen); off += binPrivLen;
+        const ctrIv = outerPlain.subarray(off, off + 16); off += 16;
+        const innerMac = outerPlain.subarray(off, off + 64); off += 64;
+        const innerCipher = outerPlain.subarray(off);
+
+        // 4. Desenvolver llave aleatoria con AES-256-KW (RFC 3394)
+        const kekObj = await subtle.importKey('raw', kekBytes, { name: 'AES-KW', length: 256 }, false, ['unwrapKey']);
+        const ckObj = await subtle.unwrapKey('raw', wrappedCk, kekObj, 'AES-KW', { name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+        const rawContentKey = track(new Uint8Array(await subtle.exportKey('raw', ckObj)));
+
+        // 5. Acuerdo ECDH P-384 + mezcla HKDF-SHA512
+        const binPrivObj = await subtle.importKey('pkcs8', binPrivPkcs8, { name: 'ECDH', namedCurve: 'P-384' }, false, ['deriveBits']);
+        const serverPubObj = await subtle.importKey('spki', track(b64ToU8(CFG.edk)), { name: 'ECDH', namedCurve: 'P-384' }, false, []);
+        const ecdhShared = track(new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: serverPubObj }, binPrivObj, 384)));
+
+        const innerIk = await subtle.importKey('raw', track(concatU8(ecdhShared, rawContentKey)), 'HKDF', false, ['deriveBits']);
+        const innerCtrBytes = track(new Uint8Array(await subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-512', salt: innerMixSalt, info: enc.encode('inner:aes-256-ctr') },
+          innerIk, 256
+        )));
+        const innerHmacBytes = track(new Uint8Array(await subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-512', salt: innerMixSalt, info: enc.encode('inner:hmac-sha512') },
+          innerIk, 512
+        )));
+
+        // 6. Verificar HMAC-SHA512 interno y descifrar AES-256-CTR
+        const innerHmacKey = await subtle.importKey('raw', innerHmacBytes, { name: 'HMAC', hash: 'SHA-512' }, false, ['verify']);
+        const macOk = await subtle.verify('HMAC', innerHmacKey, innerMac, track(concatU8(ctrIv, innerCipher)));
+        if (!macOk) throw new Error('HMAC interno inválido');
+
+        const ctrKeyObj = await subtle.importKey('raw', innerCtrBytes, { name: 'AES-CTR', length: 256 }, false, ['decrypt']);
+        const plain = track(new Uint8Array(await subtle.decrypt(
+          { name: 'AES-CTR', counter: ctrIv, length: 64 },
+          ctrKeyObj,
+          innerCipher
+        )));
 
         const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
         const exp = view.getUint32(0, false) * 4294967296 + view.getUint32(4, false);
@@ -180,20 +278,16 @@
         if (exp > 0 && Date.now() > exp) {
           return showBlock('Señal vencida', 'La rotación de 4 horas expiró.');
         }
-
-        const domains = JSON.parse(dec.decode(plain.slice(15, 15 + domainsLen)));
-        if (!Array.isArray(domains) || domains.length === 0) {
-          if (boundDomain !== '__direct__' || !allowDirect) {
-            return showBlock('Acceso restringido', 'Sin dominios autorizados en el binario.');
-          }
+        if (ctx.direct && !allowDirect) {
+          return showBlock('Acceso restringido', 'Este canal solo se reproduce dentro del sitio autorizado.');
         }
 
-        const rawCode = dec.decode(plain.slice(15 + domainsLen, 15 + domainsLen + codeLen));
-        const finalCheck = resolveAuthorizedContext(domains, allowDirect);
-        if (!finalCheck.ok || finalCheck.boundDomain !== boundDomain) {
-          return showBlock('Acceso restringido', finalCheck.reason || 'Dominio inconsistente.');
+        const binDomains = JSON.parse(dec.decode(plain.subarray(15, 15 + domainsLen)));
+        if (!Array.isArray(binDomains) || !binDomains.includes(boundDomain)) {
+          return showBlock('Acceso restringido', 'Dominio inconsistente.');
         }
 
+        const rawCode = dec.decode(plain.subarray(15 + domainsLen, 15 + domainsLen + codeLen));
         const innerHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
 
         wipeMemory();
