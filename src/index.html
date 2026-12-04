@@ -98,17 +98,6 @@
 
         <div class="title" style="margin-top:4px">Canales activos (<span id="ch-count">0</span>)</div>
         <div id="ch-list" style="display:flex;flex-direction:column;gap:6px"></div>
-
-        <hr style="border:0;border-top:1px solid var(--bd);width:100%">
-        <div class="title">4. Accesos al Panel (Dueño + Técnicos de Guardia)</div>
-        <div class="row">
-          <div><label>Nombre / Etiqueta del técnico</label><input id="pk-label" autocomplete="off" placeholder="Ej: Técnico Guardia 1" /></div>
-          <div style="display:flex;align-items:end">
-            <button class="btn btn-sec" id="btn-add-passkey" type="button" style="width:100%">Agregar y Guardar en GitHub</button>
-          </div>
-        </div>
-        <div><label>Pegá el JSON que te pasó el técnico</label><textarea id="pk-json" style="min-height:70px;font-size:11px" placeholder='{"id":"...","spki":"...","alg":-7,...}'></textarea></div>
-        <div id="pk-list" style="display:flex;flex-direction:column;gap:6px"></div>
       </div>
 
       <div class="card">
@@ -126,6 +115,18 @@
           <textarea id="out-embed" readonly style="min-height:140px;font-size:11px"></textarea>
         </div>
       </div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <div class="title">4. Accesos al Panel (Dueño + Técnicos / Socios)</div>
+      <div class="row">
+        <div><label>Nombre / Etiqueta</label><input id="pk-label" autocomplete="off" placeholder="Ej: Socio / Técnico" /></div>
+        <div style="display:flex;align-items:end">
+          <button class="btn btn-sec" id="btn-add-passkey" type="button" style="width:100%">Agregar y Guardar en GitHub</button>
+        </div>
+      </div>
+      <div><label>Pegá el JSON de solicitud de Passkey</label><textarea id="pk-json" style="min-height:70px;font-size:11px" placeholder='{"id":"...","spki":"...","alg":-7,...}'></textarea></div>
+      <div id="pk-list" style="display:flex;flex-direction:column;gap:6px"></div>
     </div>
   </div>
 
