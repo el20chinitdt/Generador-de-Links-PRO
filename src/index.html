@@ -53,8 +53,8 @@
   <div class="wrap hidden" id="panel-ui">
     <header>
       <div>
-        <h1>Producciones El Chini — Sistema Binario .BIN</h1>
-        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin ELC2 (600k PBKDF2) + dist/bins/*.bin AES-256-GCM · Rotación 4h</p>
+        <h1>Producciones El Chini — Sistema Binario .BIN v8</h1>
+        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin ELC2 · 8 Capas (ECDSA P-384 + ECDH P-384 + AES-GCM + AES-KW + AES-CTR + SHA-512)</p>
       </div>
       <div class="badge" id="epoch-badge">Epoch: -</div>
     </header>
@@ -111,7 +111,7 @@
 
   <script>
     document.addEventListener('DOMContentLoaded', () => {
-      const CFG = /*__CHINI_CONFIG__*/null || { ep:'-', fp:'-', exp:0, allowedDomains:[], ownerPasskey:null };
+      const CFG = /*__CHINI_CONFIG__*/null || { ep:'-', fp:'-', exp:0, ownerPasskey:null };
       const LS_CRED = 'chini_webauthn_cred_v2';
       const LS_VAULT = 'chini_webauthn_vault_v2';
       const PRF_SALT = new TextEncoder().encode('ElChini#WebAuthn-PRF-Vault-v2');
@@ -147,11 +147,6 @@
         if (user) {
           ghRepo.value = (seg && !/\.html?$/i.test(seg)) ? `${user}/${seg}` : `${user}/${user}.github.io`;
         }
-      }
-      if (CFG.allowedDomains?.length) {
-        domList.value = CFG.allowedDomains.join(', ');
-      } else if (location.hostname) {
-        domList.value = location.hostname;
       }
       document.getElementById('epoch-badge').textContent = `Epoch ${CFG.ep} · Key ${CFG.fp}`;
 
@@ -272,11 +267,7 @@
         if (d.branch) ghBranch.value = d.branch;
         if (d.pat) ghPat.value = d.pat;
         if (d.secret) masterSec.value = d.secret;
-        if (d.domains && d.domains.trim()) {
-          domList.value = d.domains;
-        } else if (CFG.allowedDomains?.length) {
-          domList.value = CFG.allowedDomains.join(', ');
-        }
+        if (d.domains) domList.value = d.domains;
         if (Array.isArray(d.channels)) channels = d.channels;
         renderChannels();
       }
@@ -464,18 +455,41 @@
         return JSON.parse(dec.decode(plain));
       }
 
+      async function ghGetSha(repo, branch, pat, filePath) {
+        const api = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+        const r = await fetch(`${api}?ref=${encodeURIComponent(branch)}&_=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' }
+        });
+        if (r.status === 404) return undefined;
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          throw new Error(`GitHub GET (${r.status}): ${err.message || 'revisá repo y PAT.'}`);
+        }
+        return (await r.json()).sha;
+      }
+
       async function ghPutBytes(repo, branch, pat, filePath, u8Bytes, msg) {
         const api = `https://api.github.com/repos/${repo}/contents/${filePath}`;
-        const headers = { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' };
-        let sha;
-        const cur = await fetch(`${api}?ref=${encodeURIComponent(branch)}`, { headers });
-        if (cur.ok) sha = (await cur.json()).sha;
-        const r = await fetch(api, {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify({ message: msg, content: u8ToB64(u8Bytes), branch, ...(sha ? { sha } : {}) })
-        });
-        if (!r.ok) throw new Error(`GitHub API (${r.status}): revisá repo y PAT.`);
+        const putHeaders = { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' };
+        const content = u8ToB64(u8Bytes);
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const sha = await ghGetSha(repo, branch, pat, filePath);
+          const r = await fetch(api, {
+            method: 'PUT',
+            cache: 'no-store',
+            headers: putHeaders,
+            body: JSON.stringify({ message: msg, content, branch, ...(sha ? { sha } : {}) })
+          });
+          if (r.ok) return;
+          if (r.status === 409 && attempt === 0) {
+            await new Promise(res => setTimeout(res, 400));
+            continue;
+          }
+          const err = await r.json().catch(() => ({}));
+          throw new Error(`GitHub API (${r.status}): ${err.message || 'revisá repo y PAT.'}`);
+        }
       }
 
       document.getElementById('btn-add-ch').addEventListener('click', async () => {
@@ -508,7 +522,7 @@
           pubStatus.textContent = 'Empaquetando vault.bin (ELC2) y subiendo a GitHub...';
           const binBytes = await encryptVaultBin({ domains, channels }, sec);
           await ghPutBytes(repo, branch, pat, 'vault.bin', binBytes, 'Update encrypted vault.bin');
-          pubStatus.textContent = '¡vault.bin publicado! GitHub Actions está generando los .bin de 4h (~45s).';
+          pubStatus.textContent = '¡vault.bin publicado! GitHub Actions está generando los .bin de 8 capas (~45s).';
         } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
       });
 
@@ -516,7 +530,8 @@
         try {
           const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim(), sec = masterSec.value.trim();
           if (!repo || !pat || !sec) throw new Error('Completá Repo, PAT y Key Secret.');
-          const r = await fetch(`https://api.github.com/repos/${repo}/contents/vault.bin?ref=${encodeURIComponent(branch)}`, {
+          const r = await fetch(`https://api.github.com/repos/${repo}/contents/vault.bin?ref=${encodeURIComponent(branch)}&_=${Date.now()}`, {
+            cache: 'no-store',
             headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' }
           });
           if (!r.ok) throw new Error('No se encontró vault.bin todavía.');
