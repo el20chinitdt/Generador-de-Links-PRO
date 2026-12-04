@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
   <title>Reproductor</title>
   <style>
-    *{box-sizing:border-box!important}
+    *{box-sizing:border-box!important;-webkit-user-select:none!important;user-select:none!important}
     html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;color:#fff;font-family:sans-serif}
     iframe{width:100%!important;height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important}
     .msg{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:#0b0f17}
@@ -27,6 +27,87 @@
         const p = document.createElement('p'); p.textContent = text;
         box.append(h, p);
         document.body.appendChild(box);
+      }
+
+      const toWipe = [];
+      const track = u => { if (u instanceof Uint8Array) toWipe.push(u); return u; };
+      const wipeMemory = () => {
+        CFG.es = '';
+        CFG.epk = '';
+        CFG.edk = '';
+        for (const u of toWipe) { try { u.fill(0); } catch {} }
+        toWipe.length = 0;
+      };
+
+      let dbgKilled = false;
+      let dbgTimer = 0;
+
+      function nukePlayer() {
+        if (dbgKilled) return;
+        dbgKilled = true;
+        if (dbgTimer) clearInterval(dbgTimer);
+        wipeMemory();
+        document.querySelectorAll('iframe').forEach(f => {
+          try { f.src = 'about:blank'; } catch {}
+          f.remove();
+        });
+        showBlock('Acceso restringido', 'Inspección no permitida.');
+      }
+
+      function installAntiInspect(docRef) {
+        docRef.addEventListener('contextmenu', e => e.preventDefault(), true);
+        docRef.addEventListener('dragstart', e => e.preventDefault(), true);
+        docRef.addEventListener('selectstart', e => e.preventDefault(), true);
+        docRef.addEventListener('keydown', e => {
+          const k = (e.key || '').toLowerCase();
+          if (
+            e.keyCode === 123 || k === 'f12' ||
+            ((e.ctrlKey || e.metaKey) && (e.keyCode === 119 || k === 'f8')) ||
+            ((e.ctrlKey || e.metaKey) && e.shiftKey && (k === 'i' || k === 'j' || k === 'c' || k === 'k' || k === 'm')) ||
+            ((e.ctrlKey || e.metaKey) && (k === 'u' || k === 's'))
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            return false;
+          }
+        }, true);
+      }
+
+      function checkDebuggerPause() {
+        if (dbgKilled) return true;
+        const t0 = performance.now();
+        debugger;
+        if (performance.now() - t0 > 250) {
+          nukePlayer();
+          return true;
+        }
+        return false;
+      }
+
+      installAntiInspect(document);
+      if (checkDebuggerPause()) return;
+      dbgTimer = setInterval(checkDebuggerPause, 1500);
+
+      async function refreshWatchInternally() {
+        if (window.__chiniRefreshed || dbgKilled) return false;
+        window.__chiniRefreshed = true;
+        if (dbgTimer) clearInterval(dbgTimer);
+        try {
+          const r = await fetch(`${location.pathname}?_=${Date.now()}`, { cache: 'no-store' });
+          if (!r.ok) return false;
+          const html = await r.text();
+          const sTag = '<script>';
+          const eTag = '</scr' + 'ipt>';
+          const i0 = html.indexOf(sTag);
+          const i1 = html.lastIndexOf(eTag);
+          if (i0 >= 0 && i1 > i0) {
+            const s = document.createElement('script');
+            s.textContent = html.slice(i0 + sTag.length, i1);
+            document.body.appendChild(s);
+            return true;
+          }
+        } catch {}
+        return false;
       }
 
       const b64ToU8 = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return u; };
@@ -93,23 +174,8 @@
         return { ok: true, direct: false, ancestors };
       }
 
-      const toWipe = [];
-      const track = u => { if (u instanceof Uint8Array) toWipe.push(u); return u; };
-      const wipeMemory = () => {
-        CFG.es = '';
-        CFG.epk = '';
-        CFG.edk = '';
-        for (const u of toWipe) { try { u.fill(0); } catch {} }
-        toWipe.length = 0;
-      };
-
       const ctx = getContextAncestors(!CFG.blockDirect);
       if (!ctx.ok) { wipeMemory(); return showBlock('Acceso restringido', ctx.reason); }
-
-      if (CFG.exp > 0 && Date.now() > CFG.exp) {
-        wipeMemory();
-        return showBlock('Señal vencida', 'La rotación de 4 horas expiró.');
-      }
 
       const sp = new URLSearchParams(location.search);
       const slug = (sp.get('ch') || '').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -122,7 +188,7 @@
         const esBytes = track(b64ToU8(CFG.es));
         const esHmac = await subtle.importKey('raw', esBytes, { name: 'HMAC', hash: 'SHA-512' }, false, ['sign']);
         const expectedMagic = track(new Uint8Array(await subtle.sign('HMAC', esHmac, enc.encode(`magic:${CFG.ep}`)))).slice(0, 4);
-        const bust = Math.floor(Date.now() / 60000);
+        const bust = Date.now();
 
         async function fetchMatchingBin(candidates) {
           for (const dom of candidates) {
@@ -149,13 +215,13 @@
         const primaryCandidates = ctx.direct ? ['__direct__'] : getDomainCandidates(ctx.ancestors[0]);
         const found = await fetchMatchingBin(primaryCandidates);
         if (!found) {
+          if (await refreshWatchInternally()) return;
           return showBlock('Acceso restringido', 'Dominio no autorizado o canal no publicado.');
         }
 
         const boundDomain = found.dom;
         const buf = found.arr;
 
-        // Verificar también cualquier ancestro externo adicional
         if (!ctx.direct && ctx.ancestors.length > 1) {
           const selfHost = normalizeHost(location.hostname);
           for (const outerHost of ctx.ancestors.slice(1)) {
@@ -173,10 +239,12 @@
         const ecdsaSig = buf.subarray(buf.length - 96);
 
         for (let i = 0; i < 4; i++) {
-          if (bodyToSign[i] !== expectedMagic[i]) throw new Error('Rotación expirada');
+          if (bodyToSign[i] !== expectedMagic[i]) {
+            if (await refreshWatchInternally()) return;
+            throw new Error('Rotación expirada');
+          }
         }
 
-        // 1. Verificar firma asimétrica ECDSA P-384 + SHA-512
         const ecdsaPubKey = await subtle.importKey(
           'spki',
           track(b64ToU8(CFG.epk)),
@@ -194,7 +262,6 @@
         const gcmIv = bodyToSign.subarray(52, 64);
         const outerCipherAndTag = bodyToSign.subarray(64);
 
-        // 2. Triple KDF: HMAC-SHA512 -> PBKDF2-SHA512 (80k) -> HKDF-SHA512
         const k1Msg = track(concatU8(enc.encode(`k1|${CFG.ep}|${slug}|${boundDomain}|`), binNonce1));
         const step1 = track(new Uint8Array(await subtle.sign('HMAC', esHmac, k1Msg)));
 
@@ -219,7 +286,6 @@
           hkdfBase, 256
         )));
 
-        // 3. Descifrar capa externa AES-256-GCM con AAD
         const gcmKeyObj = await subtle.importKey('raw', outerGcmBytes, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
         const outerPlain = track(new Uint8Array(await subtle.decrypt(
           { name: 'AES-GCM', iv: gcmIv, additionalData: enc.encode(`${CFG.ep}|${slug}|${boundDomain}`), tagLength: 128 },
@@ -237,12 +303,10 @@
         const innerMac = outerPlain.subarray(off, off + 64); off += 64;
         const innerCipher = outerPlain.subarray(off);
 
-        // 4. Desenvolver llave aleatoria con AES-256-KW (RFC 3394)
         const kekObj = await subtle.importKey('raw', kekBytes, { name: 'AES-KW', length: 256 }, false, ['unwrapKey']);
         const ckObj = await subtle.unwrapKey('raw', wrappedCk, kekObj, 'AES-KW', { name: 'AES-GCM', length: 256 }, true, ['encrypt']);
         const rawContentKey = track(new Uint8Array(await subtle.exportKey('raw', ckObj)));
 
-        // 5. Acuerdo ECDH P-384 + mezcla HKDF-SHA512
         const binPrivObj = await subtle.importKey('pkcs8', binPrivPkcs8, { name: 'ECDH', namedCurve: 'P-384' }, false, ['deriveBits']);
         const serverPubObj = await subtle.importKey('spki', track(b64ToU8(CFG.edk)), { name: 'ECDH', namedCurve: 'P-384' }, false, []);
         const ecdhShared = track(new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: serverPubObj }, binPrivObj, 384)));
@@ -257,7 +321,6 @@
           innerIk, 512
         )));
 
-        // 6. Verificar HMAC-SHA512 interno y descifrar AES-256-CTR
         const innerHmacKey = await subtle.importKey('raw', innerHmacBytes, { name: 'HMAC', hash: 'SHA-512' }, false, ['verify']);
         const macOk = await subtle.verify('HMAC', innerHmacKey, innerMac, track(concatU8(ctrIv, innerCipher)));
         if (!macOk) throw new Error('HMAC interno inválido');
@@ -270,14 +333,10 @@
         )));
 
         const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
-        const exp = view.getUint32(0, false) * 4294967296 + view.getUint32(4, false);
         const allowDirect = (plain[8] & 1) === 1;
         const domainsLen = view.getUint16(9, false);
         const codeLen = view.getUint32(11, false);
 
-        if (exp > 0 && Date.now() > exp) {
-          return showBlock('Señal vencida', 'La rotación de 4 horas expiró.');
-        }
         if (ctx.direct && !allowDirect) {
           return showBlock('Acceso restringido', 'Este canal solo se reproduce dentro del sitio autorizado.');
         }
@@ -288,7 +347,9 @@
         }
 
         const rawCode = dec.decode(plain.subarray(15 + domainsLen, 15 + domainsLen + codeLen));
-        const innerHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
+        if (checkDebuggerPause() || dbgKilled) return;
+
+        const innerHtml = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>*{box-sizing:border-box!important;-webkit-user-select:none!important;user-select:none!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;display:flex!important;align-items:center!important;justify-content:center!important}iframe,video,object,embed,canvas,.video-js,.jwplayer,div[id*="player"],div[class*="player"]{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;position:absolute!important;top:0!important;left:0!important;border:0!important;object-fit:contain!important}</style></head><body>${rawCode}</body></html>`;
 
         wipeMemory();
 
@@ -302,8 +363,12 @@
         doc.open();
         doc.write(innerHtml);
         doc.close();
+        try { installAntiInspect(doc); } catch {}
       } catch {
-        showBlock('Canal no disponible', 'La llave rotó o el canal aún no se publicó.');
+        if (!dbgKilled) {
+          if (await refreshWatchInternally()) return;
+          showBlock('Canal no disponible', 'La llave rotó o el canal aún no se publicó.');
+        }
       } finally {
         wipeMemory();
       }
