@@ -1,7 +1,10 @@
-{
-  "id": "cpdVle4au0nStRkLLcOTpQ",
-  "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpXNttZPpJXhPnBrfukjupaw2IzC0HNmntEwWh5AFI_Wd6Ytp-2Y-7kH94ht1_iwM1CIq3wQJmzAjkakjGm_-qw",
-  "alg": -7,
-  "prfEnabled": true,
-  "signCount": 0
-}
+[
+  {
+    "label": "Dueño (Principal)",
+    "id": "cpdVle4au0nStRkLLcOTpQ",
+    "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpXNttZPpJXhPnBrfukjupaw2IzC0HNmntEwWh5AFI_Wd6Ytp-2Y-7kH94ht1_iwM1CIq3wQJmzAjkakjGm_-qw",
+    "alg": -7,
+    "prfEnabled": true,
+    "signCount": 0
+  }
+]
