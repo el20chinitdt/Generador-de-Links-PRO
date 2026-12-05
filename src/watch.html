@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-  <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';" />
   <title>Reproductor</title>
   <style>
     *{box-sizing:border-box!important;-webkit-user-select:none!important;user-select:none!important}
@@ -97,6 +97,18 @@
           const r = await fetch(`${location.pathname}?_=${Date.now()}`, { cache: 'no-store' });
           if (!r.ok) return false;
           const html = await r.text();
+          const m = html.match(new RegExp('<script\\s+src=["\'](\\./watch\\.[a-f0-9]+\\.js)["\']', 'i'));
+          if (m) {
+            window.__chiniRefreshOk = false;
+            await new Promise(resolve => {
+              const s = document.createElement('script');
+              s.src = `${m[1]}?_=${Date.now()}`;
+              s.onload = () => resolve();
+              s.onerror = () => resolve();
+              document.body.appendChild(s);
+            });
+            return Boolean(window.__chiniRefreshOk);
+          }
           const sTag = '<script>';
           const eTag = '</scr' + 'ipt>';
           const i0 = html.indexOf(sTag);
