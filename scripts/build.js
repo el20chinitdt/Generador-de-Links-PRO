@@ -74,31 +74,38 @@ function tokenizeOutgoingCode(rawHtml, epochKey, ep, exp, paramName) {
   );
 }
 
-function obfuscateHtml(html, cfg, antiDebug = false) {
-  if (!cfg.build?.obfuscate) return html;
-  return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
-    const out = JavaScriptObfuscator.obfuscate(js, {
-      compact: true,
-      identifierNamesGenerator: 'hexadecimal',
-      controlFlowFlattening: true,
-      controlFlowFlatteningThreshold: 0.65,
-      numbersToExpressions: true,
-      simplify: true,
-      stringArray: true,
-      stringArrayEncoding: ['rc4'],
-      stringArrayThreshold: 1,
-      stringArrayShuffle: true,
-      stringArrayWrappersCount: 2,
-      splitStrings: true,
-      splitStringsChunkLength: 6,
-      renameGlobals: false,
-      selfDefending: antiDebug,
-      debugProtection: antiDebug,
-      debugProtectionInterval: antiDebug ? 2500 : 0,
-      disableConsoleOutput: antiDebug
-    }).getObfuscatedCode();
-    return `<script>${out}</script>`;
-  });
+function compileScriptCode(js, cfg, antiDebug = false) {
+  const code = cfg.build?.obfuscate
+    ? JavaScriptObfuscator.obfuscate(js, {
+        compact: true,
+        identifierNamesGenerator: 'hexadecimal',
+        controlFlowFlattening: true,
+        controlFlowFlatteningThreshold: 0.65,
+        numbersToExpressions: true,
+        simplify: true,
+        stringArray: true,
+        stringArrayEncoding: ['rc4'],
+        stringArrayThreshold: 1,
+        stringArrayShuffle: true,
+        stringArrayWrappersCount: 2,
+        splitStrings: true,
+        splitStringsChunkLength: 6,
+        renameGlobals: false,
+        selfDefending: antiDebug,
+        debugProtection: antiDebug,
+        debugProtectionInterval: antiDebug ? 2500 : 0,
+        disableConsoleOutput: antiDebug
+      }).getObfuscatedCode()
+    : js;
+  return `(()=>{${code}})();`;
+}
+
+function injectCsp(html, cspValue) {
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${cspValue}" />`;
+  if (/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i.test(html)) {
+    return html.replace(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i, () => metaTag);
+  }
+  return html.replace(/<head>/i, () => `<head>\n  ${metaTag}`);
 }
 
 (async () => {
@@ -278,7 +285,17 @@ function obfuscateHtml(html, cfg, antiDebug = false) {
 
   let watchHtml = fs.readFileSync(findFileInsensitive('watch.html'), 'utf8');
   watchHtml = watchHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(watchConfig));
-  fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml, cfg, true), 'utf8');
+  const watchMatch = watchHtml.match(/<script>([\s\S]*?)<\/script>/);
+  if (!watchMatch) throw new Error('No se encontró <script> en watch.html');
+  const finalWatchJs = compileScriptCode(watchMatch[1], cfg, true);
+  const watchJsFile = `watch.${crypto.createHash('sha256').update(finalWatchJs, 'utf8').digest('hex').slice(0, 12)}.js`;
+  fs.writeFileSync(path.join(distDir, watchJsFile), finalWatchJs, 'utf8');
+  watchHtml = watchHtml.replace(/<script>([\s\S]*?)<\/script>/, () => `<script src="./${watchJsFile}"></script>`);
+  watchHtml = injectCsp(
+    watchHtml,
+    "default-src 'self'; script-src 'self' 'unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';"
+  );
+  fs.writeFileSync(path.join(distDir, 'watch.html'), watchHtml, 'utf8');
 
   const panelConfig = {
     ep: epochId,
@@ -289,7 +306,16 @@ function obfuscateHtml(html, cfg, antiDebug = false) {
 
   let indexHtml = fs.readFileSync(findFileInsensitive('index.html'), 'utf8');
   indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(panelConfig));
-  fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml, cfg, false), 'utf8');
+  const idxMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
+  if (!idxMatch) throw new Error('No se encontró <script> en index.html');
+  const finalIndexJs = compileScriptCode(idxMatch[1], cfg, false);
+  const indexScriptHash = crypto.createHash('sha256').update(finalIndexJs, 'utf8').digest('base64');
+  indexHtml = indexHtml.replace(/<script>([\s\S]*?)<\/script>/, () => `<script>${finalIndexJs}</script>`);
+  indexHtml = injectCsp(
+    indexHtml,
+    `default-src 'self'; script-src 'sha256-${indexScriptHash}'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src 'self' https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';`
+  );
+  fs.writeFileSync(path.join(distDir, 'index.html'), indexHtml, 'utf8');
 
   const channels = Array.isArray(store.channels) ? store.channels : [];
   const targetDomains = [...allowedDomains];
