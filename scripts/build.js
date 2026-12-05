@@ -74,7 +74,7 @@ function tokenizeOutgoingCode(rawHtml, epochKey, ep, exp, paramName) {
   );
 }
 
-function obfuscateHtml(html, cfg) {
+function obfuscateHtml(html, cfg, antiDebug = false) {
   if (!cfg.build?.obfuscate) return html;
   return html.replace(/<script>([\s\S]*?)<\/script>/, (_, js) => {
     const out = JavaScriptObfuscator.obfuscate(js, {
@@ -92,8 +92,10 @@ function obfuscateHtml(html, cfg) {
       splitStrings: true,
       splitStringsChunkLength: 6,
       renameGlobals: false,
-      selfDefending: false,
-      debugProtection: false
+      selfDefending: antiDebug,
+      debugProtection: antiDebug,
+      debugProtectionInterval: antiDebug ? 2500 : 0,
+      disableConsoleOutput: antiDebug
     }).getObfuscatedCode();
     return `<script>${out}</script>`;
   });
@@ -141,7 +143,6 @@ function obfuscateHtml(html, cfg) {
   const epochId = keyVersion ? `${baseEpoch}-${keyVersion}` : String(baseEpoch);
   const expiresAt = (baseEpoch + 1) * windowMs + graceMinutes * 60 * 1000;
 
-  // rotatingKey nunca sale de GitHub Actions
   const rotatingKey = masterSecret
     ? crypto.createHmac('sha512', masterSecret).update(`elchini-4h:${epochId}`).digest()
     : crypto.randomBytes(64);
@@ -150,7 +151,6 @@ function obfuscateHtml(html, cfg) {
   const keyFingerprint = crypto.createHash('sha256').update(rotatingKey).digest('hex').slice(0, 8).toUpperCase();
   const epochMagic = crypto.createHmac('sha512', epochSalt).update(`magic:${epochId}`).digest().subarray(0, 4);
 
-  // Llaves asimétricas P-384 por época (privadas quedan en Actions)
   const ecdsaPair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, ['sign', 'verify']);
   const ecdsaPubB64 = Buffer.from(await subtle.exportKey('spki', ecdsaPair.publicKey)).toString('base64');
 
@@ -163,17 +163,16 @@ function obfuscateHtml(html, cfg) {
     const binSalt3 = crypto.randomBytes(16);
     const gcmIv = crypto.randomBytes(12);
     const ctrIv = crypto.randomBytes(16);
-    ctrIv.fill(0, 8); // 64-bit counter inicia en 0
+    ctrIv.fill(0, 8);
 
-    // KDF 1: HMAC-SHA512
     const step1 = crypto.createHmac('sha512', epochSalt)
       .update(Buffer.concat([Buffer.from(`k1|${epochId}|${slug}|${boundDomain}|`, 'utf8'), binNonce1]))
       .digest();
 
-    // KDF 2: PBKDF2-SHA512 (80.000 iteraciones)
-    const step2 = crypto.pbkdf2Sync(step1, binNonce2, 80000, 64, 'sha512');
+    const step2 = await new Promise((resolve, reject) => {
+      crypto.pbkdf2(step1, binNonce2, 80000, 64, 'sha512', (err, dk) => err ? reject(err) : resolve(dk));
+    });
 
-    // KDF 3: HKDF-SHA512 (separación de llaves)
     const hkdfBase = await subtle.importKey('raw', step2, 'HKDF', false, ['deriveBits']);
     const kekBytes = new Uint8Array(await subtle.deriveBits(
       { name: 'HKDF', hash: 'SHA-512', salt: binSalt3, info: Buffer.from('l2:aes-256-kw', 'utf8') },
@@ -188,7 +187,6 @@ function obfuscateHtml(html, cfg) {
       hkdfBase, 256
     ));
 
-    // ECDH P-384 efímero por .bin
     const binEcdhPair = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']);
     const binPrivPkcs8 = Buffer.from(await subtle.exportKey('pkcs8', binEcdhPair.privateKey));
     const ecdhShared = new Uint8Array(await subtle.deriveBits(
@@ -197,13 +195,11 @@ function obfuscateHtml(html, cfg) {
       384
     ));
 
-    // Llave aleatoria envuelta con AES-256-KW (RFC 3394)
     const rawContentKey = crypto.randomBytes(32);
     const ckObj = await subtle.importKey('raw', rawContentKey, { name: 'AES-GCM', length: 256 }, true, ['encrypt']);
     const kekObj = await subtle.importKey('raw', kekBytes, { name: 'AES-KW', length: 256 }, false, ['wrapKey']);
     const wrappedCk = Buffer.from(await subtle.wrapKey('raw', ckObj, kekObj, 'AES-KW'));
 
-    // Mezcla ECDH + ContentKey con HKDF-SHA512 para capa interna
     const innerIk = await subtle.importKey('raw', Buffer.concat([ecdhShared, rawContentKey]), 'HKDF', false, ['deriveBits']);
     const innerCtrBytes = new Uint8Array(await subtle.deriveBits(
       { name: 'HKDF', hash: 'SHA-512', salt: innerMixSalt, info: Buffer.from('inner:aes-256-ctr', 'utf8') },
@@ -214,7 +210,6 @@ function obfuscateHtml(html, cfg) {
       innerIk, 512
     ));
 
-    // Plaintext interno con padding aleatorio
     const domainsBuf = Buffer.from(JSON.stringify([boundDomain]), 'utf8');
     const codeBuf = Buffer.from(rawCode, 'utf8');
     const headerLen = 15;
@@ -234,7 +229,6 @@ function obfuscateHtml(html, cfg) {
     codeBuf.copy(innerPlain, headerLen + domainsBuf.length);
     if (paddedLen > contentLen) crypto.randomFillSync(innerPlain, contentLen, paddedLen - contentLen);
 
-    // Capa interna: AES-256-CTR + HMAC-SHA512 (Encrypt-then-MAC)
     const ctrKeyObj = await subtle.importKey('raw', innerCtrBytes, { name: 'AES-CTR', length: 256 }, false, ['encrypt']);
     const innerCipher = Buffer.from(await subtle.encrypt(
       { name: 'AES-CTR', counter: ctrIv, length: 64 },
@@ -244,13 +238,11 @@ function obfuscateHtml(html, cfg) {
     const hmacKeyObj = await subtle.importKey('raw', innerHmacBytes, { name: 'HMAC', hash: 'SHA-512' }, false, ['sign']);
     const innerMac = Buffer.from(await subtle.sign('HMAC', hmacKeyObj, Buffer.concat([ctrIv, innerCipher])));
 
-    // Empaqueta capa externa
     const metaLens = Buffer.alloc(4);
     metaLens.writeUInt16BE(wrappedCk.length, 0);
     metaLens.writeUInt16BE(binPrivPkcs8.length, 2);
     const outerPlain = Buffer.concat([metaLens, wrappedCk, binPrivPkcs8, ctrIv, innerMac, innerCipher]);
 
-    // Capa externa: AES-256-GCM con AAD
     const gcmKeyObj = await subtle.importKey('raw', outerGcmBytes, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
     const outerCipherAndTag = Buffer.from(await subtle.encrypt(
       { name: 'AES-GCM', iv: gcmIv, additionalData: Buffer.from(`${epochId}|${slug}|${boundDomain}`, 'utf8'), tagLength: 128 },
@@ -260,7 +252,6 @@ function obfuscateHtml(html, cfg) {
 
     const bodyToSign = Buffer.concat([epochMagic, binNonce1, binNonce2, binSalt3, gcmIv, outerCipherAndTag]);
 
-    // Firma ECDSA P-384 + SHA-512 sobre todo el paquete (IEEE P1363, 96 bytes)
     const sigInput = Buffer.concat([Buffer.from(`${epochId}|${slug}|${boundDomain}|`, 'utf8'), bodyToSign]);
     const ecdsaSig = Buffer.from(await subtle.sign(
       { name: 'ECDSA', hash: 'SHA-512' },
@@ -287,7 +278,7 @@ function obfuscateHtml(html, cfg) {
 
   let watchHtml = fs.readFileSync(findFileInsensitive('watch.html'), 'utf8');
   watchHtml = watchHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(watchConfig));
-  fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml, cfg), 'utf8');
+  fs.writeFileSync(path.join(distDir, 'watch.html'), obfuscateHtml(watchHtml, cfg, true), 'utf8');
 
   const panelConfig = {
     ep: epochId,
@@ -298,18 +289,13 @@ function obfuscateHtml(html, cfg) {
 
   let indexHtml = fs.readFileSync(findFileInsensitive('index.html'), 'utf8');
   indexHtml = indexHtml.replace('/*__CHINI_CONFIG__*/null', () => JSON.stringify(panelConfig));
-  fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml, cfg), 'utf8');
+  fs.writeFileSync(path.join(distDir, 'index.html'), obfuscateHtml(indexHtml, cfg, false), 'utf8');
 
   const channels = Array.isArray(store.channels) ? store.channels : [];
   const targetDomains = [...allowedDomains];
   if (!blockDirect) targetDomains.push('__direct__');
 
-  let count = 0;
-
-  if (channels.length > 0 && targetDomains.length === 0) {
-    console.warn('AVISO: Hay canales en vault.bin pero no hay dominios permitidos cargados. No se generaron .bin abiertos.');
-  }
-
+  const tasks = [];
   for (const ch of channels) {
     const safeSlug = String(ch.slug || '').replace(/[^a-zA-Z0-9_-]/g, '');
     if (!safeSlug || !ch.code) continue;
@@ -319,6 +305,18 @@ function obfuscateHtml(html, cfg) {
       : String(ch.code);
 
     for (const dom of targetDomains) {
+      tasks.push({ safeSlug, dom, rawCode });
+    }
+  }
+
+  if (channels.length > 0 && targetDomains.length === 0) {
+    console.warn('AVISO: Hay canales en vault.bin pero no hay dominios permitidos cargados. No se generaron .bin abiertos.');
+  }
+
+  const CONCURRENCY = 8;
+  for (let i = 0; i < tasks.length; i += CONCURRENCY) {
+    const chunk = tasks.slice(i, i + CONCURRENCY);
+    await Promise.all(chunk.map(async ({ safeSlug, dom, rawCode }) => {
       const binBuf = await buildCascadeBin(safeSlug, dom, rawCode, !blockDirect);
       const binId = crypto
         .createHmac('sha512', epochSalt)
@@ -326,12 +324,11 @@ function obfuscateHtml(html, cfg) {
         .digest('hex')
         .slice(0, 32);
 
-      fs.writeFileSync(path.join(binsDir, `${binId}.bin`), binBuf);
-      count++;
-    }
+      await fs.promises.writeFile(path.join(binsDir, `${binId}.bin`), binBuf);
+    }));
   }
 
-  console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${count} | Dominios: ${allowedDomains.length}`);
+  console.log(`Build OK | Epoch: ${epochId} | FP: ${keyFingerprint} | Bins: ${tasks.length} | Dominios: ${allowedDomains.length}`);
 })().catch(err => {
   console.error(err);
   process.exit(1);
