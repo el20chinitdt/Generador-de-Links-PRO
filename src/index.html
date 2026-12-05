@@ -184,7 +184,11 @@
               req.result.createObjectStore(IDB_STORE);
             }
           };
-          req.onsuccess = () => resolve(req.result);
+          req.onsuccess = () => {
+            const db = req.result;
+            db.onversionchange = () => db.close();
+            resolve(db);
+          };
           req.onerror = () => reject(req.error || new Error('IDB error'));
         });
       }
@@ -196,6 +200,8 @@
           const req = tx.objectStore(IDB_STORE).get(key);
           req.onsuccess = () => resolve(req.result || null);
           req.onerror = () => reject(req.error);
+          tx.oncomplete = () => db.close();
+          tx.onabort = () => db.close();
         });
       }
 
@@ -205,8 +211,9 @@
           const tx = db.transaction(IDB_STORE, 'readwrite');
           if (val === null) tx.objectStore(IDB_STORE).delete(key);
           else tx.objectStore(IDB_STORE).put(val, key);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => { db.close(); reject(tx.error); };
+          tx.onabort = () => { db.close(); reject(tx.error || new Error('IDB abort')); };
         });
       }
 
@@ -247,11 +254,11 @@
       }
 
       function u8ToB64(u8) {
-        let bin = '';
+        const chunks = [];
         for (let i = 0; i < u8.length; i += 8192) {
-          bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+          chunks.push(String.fromCharCode.apply(null, u8.subarray(i, i + 8192)));
         }
-        return btoa(bin);
+        return btoa(chunks.join(''));
       }
       const b64ToU8 = b64 => { const s = atob(b64.replace(/\s+/g,'')), u = new Uint8Array(s.length); for (let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return u; };
       const b64u = b => u8ToB64(new Uint8Array(b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -356,9 +363,13 @@
         try {
           await idbSet('main', { iv, data: enc });
           localStorage.removeItem(LS_VAULT);
-        } catch {
-          const prev = JSON.parse(localStorage.getItem(LS_VAULT_META) || '{}');
-          localStorage.setItem(LS_VAULT, JSON.stringify({ mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
+        } catch (idbErr) {
+          try {
+            const prev = JSON.parse(localStorage.getItem(LS_VAULT_META) || '{}');
+            localStorage.setItem(LS_VAULT, JSON.stringify({ mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
+          } catch (lsErr) {
+            throw new Error(`No se pudo guardar localmente (IDB: ${idbErr.message || idbErr}; LS: ${lsErr.message || lsErr}).`);
+          }
         }
       }
 
@@ -550,7 +561,13 @@
           const bUse = document.createElement('button'); bUse.className = 'btn btn-sec'; bUse.textContent = 'Ver / Embed'; bUse.style.padding = '4px 9px';
           bUse.onclick = () => selectChannel(ch.slug);
           const bDel = document.createElement('button'); bDel.className = 'btn btn-warn'; bDel.textContent = 'X'; bDel.style.padding = '4px 9px';
-          bDel.onclick = async () => { channels = channels.filter(x => x.slug !== ch.slug); renderChannels(); await saveVault(); };
+          bDel.onclick = async () => {
+            try {
+              channels = channels.filter(x => x.slug !== ch.slug);
+              renderChannels();
+              await saveVault();
+            } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+          };
           btns.append(bUse, bDel);
           row.append(name, btns);
           frag.appendChild(row);
@@ -641,11 +658,31 @@
         return JSON.parse(dec.decode(plain));
       }
 
+      async function ghApiJson(url, pat, opts = {}) {
+        const r = await fetch(url, {
+          cache: 'no-store',
+          ...opts,
+          headers: {
+            Authorization: `Bearer ${pat}`,
+            Accept: 'application/vnd.github+json',
+            ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+            ...(opts.headers || {})
+          }
+        });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          const e = new Error(`GitHub API (${r.status}): ${err.message || 'revisá repo y PAT.'}`);
+          e.status = r.status;
+          throw e;
+        }
+        return r.json();
+      }
+
       async function ghGetSha(repo, branch, pat, filePath) {
         const api = `https://api.github.com/repos/${repo}/contents/${filePath}`;
         const r = await fetch(`${api}?ref=${encodeURIComponent(branch)}&_=${Date.now()}`, {
           cache: 'no-store',
-          headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' }
+          headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github.object+json' }
         });
         if (r.status === 404) return undefined;
         if (!r.ok) {
@@ -655,10 +692,52 @@
         return (await r.json()).sha;
       }
 
+      async function ghPutViaGitData(repo, branch, pat, filePath, contentB64, msg) {
+        const base = `https://api.github.com/repos/${repo}/git`;
+        const encBranch = branch.split('/').map(encodeURIComponent).join('/');
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const ref = await ghApiJson(`${base}/ref/heads/${encBranch}?_=${Date.now()}`, pat);
+          const headSha = ref.object.sha;
+          const commit = await ghApiJson(`${base}/commits/${headSha}`, pat);
+          const blob = await ghApiJson(`${base}/blobs`, pat, {
+            method: 'POST',
+            body: JSON.stringify({ content: contentB64, encoding: 'base64' })
+          });
+          const tree = await ghApiJson(`${base}/trees`, pat, {
+            method: 'POST',
+            body: JSON.stringify({
+              base_tree: commit.tree.sha,
+              tree: [{ path: filePath, mode: '100644', type: 'blob', sha: blob.sha }]
+            })
+          });
+          const newCommit = await ghApiJson(`${base}/commits`, pat, {
+            method: 'POST',
+            body: JSON.stringify({ message: msg, tree: tree.sha, parents: [headSha] })
+          });
+          try {
+            await ghApiJson(`${base}/refs/heads/${encBranch}`, pat, {
+              method: 'PATCH',
+              body: JSON.stringify({ sha: newCommit.sha })
+            });
+            return;
+          } catch (e) {
+            if ((e.status === 409 || e.status === 422) && attempt === 0) {
+              await new Promise(res => setTimeout(res, 400));
+              continue;
+            }
+            throw e;
+          }
+        }
+      }
+
       async function ghPutBytes(repo, branch, pat, filePath, u8Bytes, msg) {
+        const content = u8ToB64(u8Bytes);
+        if (u8Bytes.length > 10 * 1024 * 1024) {
+          return ghPutViaGitData(repo, branch, pat, filePath, content, msg);
+        }
+
         const api = `https://api.github.com/repos/${repo}/contents/${filePath}`;
         const putHeaders = { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' };
-        const content = u8ToB64(u8Bytes);
 
         for (let attempt = 0; attempt < 2; attempt++) {
           const sha = await ghGetSha(repo, branch, pat, filePath);
@@ -669,6 +748,9 @@
             body: JSON.stringify({ message: msg, content, branch, ...(sha ? { sha } : {}) })
           });
           if (r.ok) return;
+          if (r.status === 413 || r.status === 422) {
+            return ghPutViaGitData(repo, branch, pat, filePath, content, msg);
+          }
           if (r.status === 409 && attempt === 0) {
             await new Promise(res => setTimeout(res, 400));
             continue;
@@ -679,14 +761,16 @@
       }
 
       document.getElementById('btn-add-ch').addEventListener('click', async () => {
-        const slug = chSlug.value.replace(/[^a-zA-Z0-9_-]/g, '');
-        const code = chCode.value.trim();
-        if (!slug || !code) return alert('Completá el slug y el código del canal.');
-        const idx = channels.findIndex(c => c.slug === slug);
-        if (idx >= 0) channels[idx].code = code; else channels.push({ slug, code });
-        renderChannels();
-        selectChannel(slug);
-        await saveVault();
+        try {
+          const slug = chSlug.value.replace(/[^a-zA-Z0-9_-]/g, '');
+          const code = chCode.value.trim();
+          if (!slug || !code) return alert('Completá el slug y el código del canal.');
+          const idx = channels.findIndex(c => c.slug === slug);
+          if (idx >= 0) channels[idx].code = code; else channels.push({ slug, code });
+          renderChannels();
+          selectChannel(slug);
+          await saveVault();
+        } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
       });
 
       document.getElementById('btn-publish').addEventListener('click', async () => {
@@ -720,7 +804,11 @@
             cache: 'no-store',
             headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github.raw+json' }
           });
-          if (!r.ok) throw new Error('No se encontró vault.bin todavía.');
+          if (r.status === 404) throw new Error('No se encontró vault.bin todavía.');
+          if (!r.ok) {
+            const err = await r.json().catch(() => ({}));
+            throw new Error(`GitHub GET (${r.status}): ${err.message || 'error al descargar vault.bin.'}`);
+          }
           const rawBuf = new Uint8Array(await r.arrayBuffer());
           const store = await decryptVaultBin(rawBuf, sec);
           channels = Array.isArray(store.channels) ? store.channels : [];
