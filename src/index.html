@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src 'self' https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';" />
   <title>Producciones El Chini | Panel Binario WebAuthn</title>
   <style>
     :root{--bg:#0b0f17;--panel:#131a26;--nested:#1b2333;--accent:linear-gradient(135deg,#00f2fe 0%,#4facfe 100%);--ac:#00f2fe;--tx:#f5f7fa;--mu:#8a99ad;--bd:rgba(255,255,255,.07)}
@@ -766,10 +766,14 @@
           const code = chCode.value.trim();
           if (!slug || !code) return alert('Completá el slug y el código del canal.');
           const idx = channels.findIndex(c => c.slug === slug);
-          if (idx >= 0) channels[idx].code = code; else channels.push({ slug, code });
+          const existed = idx >= 0;
+          if (existed) channels[idx].code = code; else channels.push({ slug, code });
           renderChannels();
           selectChannel(slug);
           await saveVault();
+          pubStatus.textContent = existed
+            ? `Canal "${slug}" actualizado (total: ${channels.length}).`
+            : `Canal "${slug}" agregado (total: ${channels.length}).`;
         } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
       });
 
