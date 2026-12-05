@@ -274,6 +274,8 @@ function injectCsp(html, cspValue) {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(binsDir, { recursive: true });
 
+  const playerCsp = "default-src 'self' https: http: blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https: http: blob:; connect-src 'self' https: http: wss: ws: blob:; style-src 'self' 'unsafe-inline' https: http: data:; img-src 'self' https: http: data: blob:; frame-src 'self' https: http: blob:; media-src 'self' https: http: blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'self'; object-src 'none';";
+
   const watchConfig = {
     es: epochSalt.toString('base64'),
     ep: epochId,
@@ -291,10 +293,7 @@ function injectCsp(html, cspValue) {
   const watchJsFile = `watch.${crypto.createHash('sha256').update(finalWatchJs, 'utf8').digest('hex').slice(0, 12)}.js`;
   fs.writeFileSync(path.join(distDir, watchJsFile), finalWatchJs, 'utf8');
   watchHtml = watchHtml.replace(/<script>([\s\S]*?)<\/script>/, () => `<script src="./${watchJsFile}"></script>`);
-  watchHtml = injectCsp(
-    watchHtml,
-    "default-src 'self'; script-src 'self' 'unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';"
-  );
+  watchHtml = injectCsp(watchHtml, playerCsp);
   fs.writeFileSync(path.join(distDir, 'watch.html'), watchHtml, 'utf8');
 
   const panelConfig = {
@@ -309,12 +308,8 @@ function injectCsp(html, cspValue) {
   const idxMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
   if (!idxMatch) throw new Error('No se encontró <script> en index.html');
   const finalIndexJs = compileScriptCode(idxMatch[1], cfg, false);
-  const indexScriptHash = crypto.createHash('sha256').update(finalIndexJs, 'utf8').digest('base64');
   indexHtml = indexHtml.replace(/<script>([\s\S]*?)<\/script>/, () => `<script>${finalIndexJs}</script>`);
-  indexHtml = injectCsp(
-    indexHtml,
-    `default-src 'self'; script-src 'sha256-${indexScriptHash}'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src 'self' https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';`
-  );
+  indexHtml = injectCsp(indexHtml, playerCsp);
   fs.writeFileSync(path.join(distDir, 'index.html'), indexHtml, 'utf8');
 
   const channels = Array.isArray(store.channels) ? store.channels : [];
