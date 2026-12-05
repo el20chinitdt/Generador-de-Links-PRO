@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: http: blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https: http: blob:; connect-src 'self' https: http: wss: ws: blob:; style-src 'self' 'unsafe-inline' https: http: data:; img-src 'self' https: http: data: blob:; frame-src 'self' https: http: blob:; media-src 'self' https: http: blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'self'; object-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
   <title>Producciones El Chini | Panel Binario WebAuthn</title>
   <style>
     :root{--bg:#0b0f17;--panel:#131a26;--nested:#1b2333;--accent:linear-gradient(135deg,#00f2fe 0%,#4facfe 100%);--ac:#00f2fe;--tx:#f5f7fa;--mu:#8a99ad;--bd:rgba(255,255,255,.07)}
@@ -110,7 +110,7 @@
         </div>
         <div class="app">
           <div class="player" id="player">
-            <iframe id="playerFrame" allow="encrypted-media; autoplay; fullscreen; picture-in-picture" allowfullscreen title="Reproductor de streaming"></iframe>
+            <iframe id="playerFrame" src="./preview.html" allow="encrypted-media; autoplay; fullscreen; picture-in-picture" allowfullscreen title="Reproductor de streaming"></iframe>
           </div>
         </div>
         <div>
@@ -174,6 +174,35 @@
 
       let channels = [];
       let activeVaultKey = null;
+      let previewReady = false;
+      let pendingPreviewCode = null;
+
+      function flushPreview() {
+        if (pendingPreviewCode === null || !playerFrame.contentWindow) return;
+        try {
+          const doc = playerFrame.contentDocument;
+          if (previewReady || (doc && doc.readyState === 'complete' && /\/preview\.html$/i.test(doc.location.pathname))) {
+            previewReady = true;
+            playerFrame.contentWindow.postMessage({ type: 'chini-preview', code: pendingPreviewCode }, location.origin);
+          }
+        } catch {}
+      }
+
+      playerFrame.addEventListener('load', () => {
+        try {
+          if (/\/preview\.html$/i.test(playerFrame.contentDocument.location.pathname)) {
+            previewReady = true;
+            flushPreview();
+          }
+        } catch {}
+      });
+
+      window.addEventListener('message', e => {
+        if (e.origin === location.origin && e.source === playerFrame.contentWindow && e.data?.type === 'chini-preview-ready') {
+          previewReady = true;
+          flushPreview();
+        }
+      });
 
       function idbOpen() {
         return new Promise((resolve, reject) => {
@@ -545,7 +574,8 @@
         if (found) {
           chSlug.value = found.slug;
           chCode.value = found.code;
-          playerFrame.srcdoc = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important}iframe,video{width:100%!important;height:100%!important;border:0!important}</style></head><body>${found.code}</body></html>`;
+          pendingPreviewCode = found.code;
+          flushPreview();
         }
       }
 
