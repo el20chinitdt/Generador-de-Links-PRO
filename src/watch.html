@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src https: http:; media-src 'self' https: http: blob: data:; form-action 'none'; base-uri 'self'; object-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: http: blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https: http: blob:; connect-src 'self' https: http: wss: ws: blob:; style-src 'self' 'unsafe-inline' https: http: data:; img-src 'self' https: http: data: blob:; frame-src 'self' https: http: blob:; media-src 'self' https: http: blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'self'; object-src 'none';" />
   <title>Reproductor</title>
   <style>
     *{box-sizing:border-box!important;-webkit-user-select:none!important;user-select:none!important}
