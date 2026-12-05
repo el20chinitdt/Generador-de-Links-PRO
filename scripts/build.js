@@ -108,6 +108,38 @@ function injectCsp(html, cspValue) {
   return html.replace(/<head>/i, () => `<head>\n  ${metaTag}`);
 }
 
+const DEFAULT_PREVIEW_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="base-uri 'self'; object-src 'none';" />
+  <title>Vista previa</title>
+  <style>*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0;display:block}</style>
+</head>
+<body>
+  <script>
+    (() => {
+      if (window.parent === window) return;
+      window.addEventListener('message', e => {
+        if (e.origin !== location.origin || e.source !== window.parent) return;
+        if (!e.data || e.data.type !== 'chini-preview' || typeof e.data.code !== 'string') return;
+        document.body.innerHTML = '';
+        const frame = document.createElement('iframe');
+        frame.setAttribute('allow', 'encrypted-media; autoplay; fullscreen; picture-in-picture');
+        frame.setAttribute('allowfullscreen', 'true');
+        document.body.appendChild(frame);
+        const doc = frame.contentDocument || frame.contentWindow.document;
+        doc.open();
+        doc.write('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><style>*{box-sizing:border-box!important}html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important}iframe,video{width:100%!important;height:100%!important;border:0!important}</style></head><body>' + e.data.code + '</body></html>');
+        doc.close();
+      });
+      window.parent.postMessage({ type: 'chini-preview-ready' }, location.origin);
+    })();
+  </script>
+</body>
+</html>`;
+
 (async () => {
   const cfgPath = findFileInsensitive('config.yml', true);
   const cfg = cfgPath ? (yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {}) : {};
@@ -276,6 +308,11 @@ function injectCsp(html, cspValue) {
 
   const playerCsp = "default-src 'self' https: http: blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https: http: blob:; connect-src 'self' https: http: wss: ws: blob:; style-src 'self' 'unsafe-inline' https: http: data:; img-src 'self' https: http: data: blob:; frame-src 'self' https: http: blob:; media-src 'self' https: http: blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'self'; object-src 'none';";
 
+  const previewPath = findFileInsensitive('preview.html', true);
+  let previewHtml = previewPath ? fs.readFileSync(previewPath, 'utf8') : DEFAULT_PREVIEW_HTML;
+  previewHtml = injectCsp(previewHtml, playerCsp);
+  fs.writeFileSync(path.join(distDir, 'preview.html'), previewHtml, 'utf8');
+
   const watchConfig = {
     es: epochSalt.toString('base64'),
     ep: epochId,
@@ -308,8 +345,12 @@ function injectCsp(html, cspValue) {
   const idxMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
   if (!idxMatch) throw new Error('No se encontró <script> en index.html');
   const finalIndexJs = compileScriptCode(idxMatch[1], cfg, false);
+  const indexScriptHash = crypto.createHash('sha256').update(finalIndexJs, 'utf8').digest('base64');
   indexHtml = indexHtml.replace(/<script>([\s\S]*?)<\/script>/, () => `<script>${finalIndexJs}</script>`);
-  indexHtml = injectCsp(indexHtml, playerCsp);
+  indexHtml = injectCsp(
+    indexHtml,
+    `default-src 'self'; script-src 'sha256-${indexScriptHash}'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-src 'self'; media-src 'self'; form-action 'none'; base-uri 'self'; object-src 'none';`
+  );
   fs.writeFileSync(path.join(distDir, 'index.html'), indexHtml, 'utf8');
 
   const channels = Array.isArray(store.channels) ? store.channels : [];
