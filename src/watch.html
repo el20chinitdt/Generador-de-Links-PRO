@@ -17,6 +17,7 @@
 <body>
   <script>
     (async () => {
+      if (window.__chiniRefreshed) window.__chiniRefreshOk = true;
       const CFG = /*__CHINI_CONFIG__*/null || { es:'', ep:'', exp:0, epk:'', edk:'', blockDirect:true };
       const subtle = crypto.subtle;
 
@@ -101,10 +102,11 @@
           const i0 = html.indexOf(sTag);
           const i1 = html.lastIndexOf(eTag);
           if (i0 >= 0 && i1 > i0) {
+            window.__chiniRefreshOk = false;
             const s = document.createElement('script');
-            s.textContent = html.slice(i0 + sTag.length, i1);
+            s.textContent = '(()=>{\n' + html.slice(i0 + sTag.length, i1) + '\n})();';
             document.body.appendChild(s);
-            return true;
+            return Boolean(window.__chiniRefreshOk);
           }
         } catch {}
         return false;
