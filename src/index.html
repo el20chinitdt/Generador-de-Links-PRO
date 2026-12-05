@@ -63,7 +63,7 @@
     <header>
       <div>
         <h1>Producciones El Chini — Sistema Binario .BIN v8</h1>
-        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin ELC2 · 8 Capas (ECDSA P-384 + ECDH P-384 + AES-GCM + AES-KW + AES-CTR + SHA-512)</p>
+        <p style="margin:4px 0 0;color:var(--mu);font-size:13px">vault.bin ELC2 (IndexedDB sin tope + 100 MB) · 8 Capas · Rotación 4h</p>
       </div>
       <div class="badge" id="epoch-badge">Epoch: -</div>
     </header>
@@ -96,8 +96,11 @@
         </div>
         <div class="status" id="pub-status"></div>
 
-        <div class="title" style="margin-top:4px">Canales activos (<span id="ch-count">0</span>)</div>
-        <div id="ch-list" style="display:flex;flex-direction:column;gap:6px"></div>
+        <div class="title" style="margin-top:4px">
+          <span>Canales activos (<span id="ch-count">0</span>)</span>
+          <input id="ch-filter" autocomplete="off" placeholder="Filtrar..." style="width:150px;padding:5px 8px;font-size:12px" />
+        </div>
+        <div id="ch-list" style="display:flex;flex-direction:column;gap:6px;max-height:360px;overflow-y:auto"></div>
       </div>
 
       <div class="card">
@@ -135,7 +138,10 @@
       const CFG = /*__CHINI_CONFIG__*/null || { ep:'-', fp:'-', exp:0, ownerPasskey:null };
       const LS_CRED = 'chini_webauthn_cred_v2';
       const LS_VAULT = 'chini_webauthn_vault_v2';
+      const LS_VAULT_META = 'chini_webauthn_meta_v2';
       const LS_COUNTS = 'chini_webauthn_counts_v1';
+      const IDB_NAME = 'chini_vault_db_v1';
+      const IDB_STORE = 'vault';
       const PRF_SALT = new TextEncoder().encode('ElChini#WebAuthn-PRF-Vault-v2');
 
       const authScreen = document.getElementById('auth-screen');
@@ -158,6 +164,7 @@
       const chCode = document.getElementById('ch-code');
       const chListEl = document.getElementById('ch-list');
       const chCountEl = document.getElementById('ch-count');
+      const chFilterEl = document.getElementById('ch-filter');
       const outEmbed = document.getElementById('out-embed');
       const playerFrame = document.getElementById('playerFrame');
       const pubStatus = document.getElementById('pub-status');
@@ -167,6 +174,41 @@
 
       let channels = [];
       let activeVaultKey = null;
+
+      function idbOpen() {
+        return new Promise((resolve, reject) => {
+          if (!window.indexedDB) return reject(new Error('Sin IndexedDB'));
+          const req = indexedDB.open(IDB_NAME, 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+              req.result.createObjectStore(IDB_STORE);
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error || new Error('IDB error'));
+        });
+      }
+
+      async function idbGet(key) {
+        const db = await idbOpen();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function idbSet(key, val) {
+        const db = await idbOpen();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          if (val === null) tx.objectStore(IDB_STORE).delete(key);
+          else tx.objectStore(IDB_STORE).put(val, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      }
 
       function normalizePasskeyList(raw) {
         if (!raw) return [];
@@ -289,6 +331,16 @@
         );
       }
 
+      function applyVaultData(d) {
+        if (d.repo) ghRepo.value = d.repo;
+        if (d.branch) ghBranch.value = d.branch;
+        if (d.pat) ghPat.value = d.pat;
+        if (d.secret) masterSec.value = d.secret;
+        if (d.domains) domList.value = d.domains;
+        if (Array.isArray(d.channels)) channels = d.channels;
+        renderChannels();
+      }
+
       async function saveVault() {
         if (!activeVaultKey) return;
         const data = {
@@ -301,24 +353,36 @@
         };
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, activeVaultKey, new TextEncoder().encode(JSON.stringify(data))));
-        const prev = JSON.parse(localStorage.getItem(LS_VAULT) || '{}');
-        localStorage.setItem(LS_VAULT, JSON.stringify({ mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
+        try {
+          await idbSet('main', { iv, data: enc });
+          localStorage.removeItem(LS_VAULT);
+        } catch {
+          const prev = JSON.parse(localStorage.getItem(LS_VAULT_META) || '{}');
+          localStorage.setItem(LS_VAULT, JSON.stringify({ mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
+        }
       }
 
       async function loadVault() {
+        if (!activeVaultKey) return;
+        let record = null;
+        try { record = await idbGet('main'); } catch {}
+
+        if (record && record.iv && record.data) {
+          const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(record.iv) }, activeVaultKey, new Uint8Array(record.data));
+          applyVaultData(JSON.parse(new TextDecoder().decode(dec)));
+          return;
+        }
+
         const raw = localStorage.getItem(LS_VAULT);
-        if (!raw || !activeVaultKey) return;
+        if (!raw) return;
         const v = JSON.parse(raw);
         if (!v.data || !v.iv) return;
         const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8FromB64u(v.iv) }, activeVaultKey, u8FromB64u(v.data));
-        const d = JSON.parse(new TextDecoder().decode(dec));
-        if (d.repo) ghRepo.value = d.repo;
-        if (d.branch) ghBranch.value = d.branch;
-        if (d.pat) ghPat.value = d.pat;
-        if (d.secret) masterSec.value = d.secret;
-        if (d.domains) domList.value = d.domains;
-        if (Array.isArray(d.channels)) channels = d.channels;
-        renderChannels();
+        applyVaultData(JSON.parse(new TextDecoder().decode(dec)));
+        if (v.mode || v.salt) {
+          localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: v.mode, salt: v.salt }));
+        }
+        await saveVault();
       }
 
       function getCandidateCreds() {
@@ -373,6 +437,8 @@
           const meta = await createPasskeyMeta();
           localStorage.setItem(LS_CRED, JSON.stringify(meta));
           localStorage.removeItem(LS_VAULT);
+          localStorage.removeItem(LS_VAULT_META);
+          try { await idbSet('main', null); } catch {}
           if (!meta.prfEnabled) fallbackWrap.classList.remove('hidden');
           btnLogin.classList.remove('hidden');
           authErr.style.color = '#38ef7d';
@@ -436,15 +502,16 @@
           const prfOut = assertion.getClientExtensionResults()?.prf?.results?.first;
           if (prfOut) {
             activeVaultKey = await deriveVaultKeyFromPrf(new Uint8Array(prfOut));
-            localStorage.setItem(LS_VAULT, JSON.stringify({ ...(JSON.parse(localStorage.getItem(LS_VAULT) || '{}')), mode: 'prf' }));
+            const prevMeta = JSON.parse(localStorage.getItem(LS_VAULT_META) || localStorage.getItem(LS_VAULT) || '{}');
+            localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: 'prf', salt: prevMeta.salt }));
           } else {
             fallbackWrap.classList.remove('hidden');
             const pin = fallbackPin.value;
             if (!pin) throw new Error('Tu dispositivo no usó PRF. Ingresá un PIN local abajo y volvé a tocar Desbloquear.');
-            const existing = JSON.parse(localStorage.getItem(LS_VAULT) || '{}');
+            const existing = JSON.parse(localStorage.getItem(LS_VAULT_META) || localStorage.getItem(LS_VAULT) || '{}');
             const salt = existing.salt ? u8FromB64u(existing.salt) : crypto.getRandomValues(new Uint8Array(16));
             activeVaultKey = await deriveVaultKeyFromPin(pin, salt);
-            if (!existing.salt) localStorage.setItem(LS_VAULT, JSON.stringify({ mode: 'pin', salt: b64u(salt) }));
+            if (!existing.salt) localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: 'pin', salt: b64u(salt) }));
           }
 
           await loadVault().catch(() => { throw new Error('PIN incorrecto.'); });
@@ -473,8 +540,10 @@
 
       function renderChannels() {
         chCountEl.textContent = String(channels.length);
-        chListEl.innerHTML = '';
+        const q = (chFilterEl.value || '').trim().toLowerCase();
+        const frag = document.createDocumentFragment();
         for (const ch of channels) {
+          if (q && !ch.slug.toLowerCase().includes(q)) continue;
           const row = document.createElement('div'); row.className = 'ch-item';
           const name = document.createElement('span'); name.textContent = ch.slug; name.style.fontWeight = '700';
           const btns = document.createElement('div'); btns.style.display = 'flex'; btns.style.gap = '6px';
@@ -484,9 +553,12 @@
           bDel.onclick = async () => { channels = channels.filter(x => x.slug !== ch.slug); renderChannels(); await saveVault(); };
           btns.append(bUse, bDel);
           row.append(name, btns);
-          chListEl.appendChild(row);
+          frag.appendChild(row);
         }
+        chListEl.innerHTML = '';
+        chListEl.appendChild(frag);
       }
+      chFilterEl.addEventListener('input', renderChannels);
 
       async function saveOwnerAuthList() {
         const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim();
@@ -633,10 +705,10 @@
           if (domains.length === 0) throw new Error('Ingresá al menos un dominio permitido en el panel (no se liberan dominios).');
           domList.value = domains.join(', ');
           await saveVault();
-          pubStatus.textContent = 'Empaquetando vault.bin (ELC2) y subiendo a GitHub...';
+          pubStatus.textContent = `Empaquetando ${channels.length} canales en vault.bin (ELC2)...`;
           const binBytes = await encryptVaultBin({ domains, channels }, sec);
           await ghPutBytes(repo, branch, pat, 'vault.bin', binBytes, 'Update encrypted vault.bin');
-          pubStatus.textContent = '¡vault.bin publicado! GitHub Actions está generando los .bin de 8 capas (~45s).';
+          pubStatus.textContent = `¡vault.bin publicado (${channels.length} canales)! GitHub Actions generando .bin (~45s).`;
         } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
       });
 
@@ -646,11 +718,11 @@
           if (!repo || !pat || !sec) throw new Error('Completá Repo, PAT y Key Secret.');
           const r = await fetch(`https://api.github.com/repos/${repo}/contents/vault.bin?ref=${encodeURIComponent(branch)}&_=${Date.now()}`, {
             cache: 'no-store',
-            headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github+json' }
+            headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github.raw+json' }
           });
           if (!r.ok) throw new Error('No se encontró vault.bin todavía.');
-          const j = await r.json();
-          const store = await decryptVaultBin(b64ToU8(j.content), sec);
+          const rawBuf = new Uint8Array(await r.arrayBuffer());
+          const store = await decryptVaultBin(rawBuf, sec);
           channels = Array.isArray(store.channels) ? store.channels : [];
           if (Array.isArray(store.domains)) domList.value = store.domains.join(', ');
           renderChannels();
