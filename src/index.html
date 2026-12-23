@@ -137,9 +137,11 @@
       <div class="row">
         <div style="display:flex;flex-direction:column;gap:8px">
           <label>Exportar bóveda cifrada (Celular Viejo)</label>
-          <div style="display:flex;gap:8px">
-            <input type="password" id="export-pass" autocomplete="off" placeholder="Frase de traspaso de 1 solo uso" />
-            <button class="btn btn-sec" id="btn-gen-pass" type="button" style="white-space:nowrap">Generar frase</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input type="password" id="export-pass" autocomplete="off" placeholder="Frase de traspaso de 1 solo uso (mín. 12)" style="flex:1;min-width:160px" />
+            <button class="btn btn-sec" id="btn-toggle-pass" type="button">Ver</button>
+            <button class="btn btn-sec" id="btn-gen-pass" type="button">Generar</button>
+            <button class="btn btn-sec" id="btn-copy-pass" type="button">Copiar frase</button>
           </div>
           <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
             <input type="checkbox" id="export-inc-ch" checked style="width:auto;margin:0" />
@@ -209,6 +211,7 @@
       const pkListEl = document.getElementById('pk-list');
 
       const exportPass = document.getElementById('export-pass');
+      const btnTogglePass = document.getElementById('btn-toggle-pass');
       const exportIncCh = document.getElementById('export-inc-ch');
       const exportOut = document.getElementById('export-out');
       const importPass = document.getElementById('import-pass');
@@ -618,7 +621,6 @@
           }
           return { status: 'ok' };
         } catch {
-          // Bóveda local creada con otra Passkey / llave: no bloquear el login
           return { status: 'foreign' };
         }
       }
@@ -781,6 +783,9 @@
             const prevMeta = JSON.parse(localStorage.getItem(LS_VAULT_META) || localStorage.getItem(LS_VAULT) || '{}');
             localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: 'prf', salt: prevMeta.salt }));
           } else {
+            if (existingEntry && existingEntry.mode === 'prf') {
+              throw new Error('Esta Passkey requiere soporte PRF del autenticador (no devolvió PRF).');
+            }
             fallbackWrap.classList.remove('hidden');
             const pin = fallbackPin.value;
             if (!pin) throw new Error('Tu dispositivo no usó PRF. Ingresá un PIN local abajo y volvé a tocar Desbloquear.');
@@ -801,24 +806,11 @@
               activeVaultId = existingEntry.vaultId || null;
               vaultStatus = (await loadVault()).status;
             } catch {
-              if (existingEntry.mode === 'pin') {
-                throw new Error('PIN incorrecto.');
-              }
-              const fresh = await generateRandomVaultKey();
-              activeVaultKey = fresh.vaultKey;
-              activeVaultId = fresh.vaultId;
-              const wrapped = await wrapVaultKeyWithKek(activeVaultKey, unlockKek);
-              keyring.entries[credMeta.id] = {
-                vaultId: activeVaultId,
-                mode: unlockMode,
-                ...(unlockSalt ? { salt: b64u(unlockSalt) } : {}),
-                ...wrapped
-              };
-              await saveKeyring(keyring);
-              vaultStatus = (await loadVault()).status;
+              throw new Error(existingEntry.mode === 'pin'
+                ? 'PIN incorrecto.'
+                : 'No se pudo desencriptar la llave de bóveda con el PRF de esta Passkey.');
             }
           } else {
-            // Intentar desenvolver llave compartida enviada por el dueño en owner-auth.json
             if (credMeta.wrappedVaultKey) {
               try {
                 const enrollPriv = await idbGet('enroll_priv_' + credMeta.id);
@@ -832,7 +824,6 @@
             }
 
             if (!activeVaultKey) {
-              // Intentar migrar bóveda legacy previa (cifrada directo con PRF o PIN) sin bloquear si pertenece a otra Passkey
               let migratedData = null;
               const rawRec = await tryReadLocalVaultRaw();
               if (rawRec && !rawRec.vaultId) {
@@ -870,6 +861,10 @@
               ...wrapped
             };
             await saveKeyring(keyring);
+
+            if (unwrappedFromOwner) {
+              try { await idbSet('enroll_priv_' + credMeta.id, null); } catch {}
+            }
           }
 
           renderPasskeys();
@@ -1299,20 +1294,41 @@
         } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
       });
 
+      btnTogglePass.addEventListener('click', () => {
+        const show = exportPass.type === 'password';
+        exportPass.type = show ? 'text' : 'password';
+        btnTogglePass.textContent = show ? 'Ocultar' : 'Ver';
+      });
+
       document.getElementById('btn-gen-pass').addEventListener('click', () => {
-        const words = 'alfa,bravo,cielo,delta,eco,faro,gema,halo,isla,jade,kilo,lago,mira,nube,oro,pulso,quark,rio,sol,torre,uva,vela,watti,xeno,yate,zafiro'.split(',');
-        const rnd = crypto.getRandomValues(new Uint32Array(4));
-        const phrase = `${words[rnd[0] % words.length]}-${words[rnd[1] % words.length]}-${words[rnd[2] % words.length]}-${String(rnd[3] % 10000).padStart(4, '0')}`;
+        const words = (
+          'alfa,andes,astro,bravo,brisa,cielo,clave,coral,delta,duna,eco,faro,firma,flujo,fuego,gema,' +
+          'glaciar,halo,isla,jade,kilo,lago,lanza,lumen,marea,mira,monte,nexo,nube,oasis,onda,oro,' +
+          'pampa,piedra,plaza,pulso,quark,rayo,rio,roca,ruta,sable,salto,selva,senda,sierra,siglo,sol,' +
+          'sombra,tango,torre,trama,trazo,uva,valle,vela,viento,vigor,voltio,watti,xeno,yate,zafiro,zenit'
+        ).split(',');
+        const alpha = '23456789abcdefghjkmnpqrstuvwxyz';
+        const rnd = crypto.getRandomValues(new Uint32Array(14));
+        const w = [0, 1, 2, 3].map(i => words[rnd[i] % words.length]).join('-');
+        let tok = '';
+        for (let i = 4; i < 14; i++) tok += alpha[rnd[i] % alpha.length];
         exportPass.type = 'text';
-        exportPass.value = phrase;
-        transferStatus.textContent = 'Frase de un solo uso generada. Compartila por separado del paquete cifrado.';
+        btnTogglePass.textContent = 'Ocultar';
+        exportPass.value = `${w}-${tok}`;
+        transferStatus.textContent = 'Frase fuerte de un solo uso generada (~73 bits). Copiala y mandala aparte del paquete.';
+      });
+
+      document.getElementById('btn-copy-pass').addEventListener('click', async () => {
+        if (!exportPass.value.trim()) return;
+        await navigator.clipboard.writeText(exportPass.value.trim());
+        transferStatus.textContent = 'Frase de traspaso copiada al portapapeles.';
       });
 
       document.getElementById('btn-export-vault').addEventListener('click', async () => {
         transferStatus.textContent = '';
         try {
           const phrase = exportPass.value.trim();
-          if (phrase.length < 8) throw new Error('Ingresá o generá una frase de traspaso de al menos 8 caracteres.');
+          if (phrase.length < 12) throw new Error('Usá una frase de traspaso de al menos 12 caracteres (o tocá Generar).');
           const payload = {
             v: 1,
             createdAt: Date.now(),
@@ -1388,6 +1404,7 @@
           exportPass.value = '';
           exportOut.value = '';
           exportPass.type = 'password';
+          btnTogglePass.textContent = 'Ver';
 
           transferStatus.textContent = `¡Bóveda importada y guardada cifrada! (${channels.length} canales). Ya podés cargar o publicar.`;
           pubStatus.textContent = transferStatus.textContent;
