@@ -50,7 +50,7 @@
       <button class="btn btn-sec" id="btn-webauthn-register" type="button">Registrar Passkey (FIDO2)</button>
 
       <hr style="border:0;border-top:1px solid var(--bd);width:100%;margin:4px 0">
-      <button class="btn btn-sec" id="btn-tech-enroll" type="button" style="font-size:12px">Soy técnico: generar solicitud de Passkey</button>
+      <button class="btn btn-sec" id="btn-tech-enroll" type="button" style="font-size:12px">Soy técnico / celular nuevo: generar solicitud de Passkey</button>
       <div id="tech-enroll-wrap" class="hidden" style="display:flex;flex-direction:column;gap:8px">
         <label>Mandale este texto al dueño para que te autorice:</label>
         <textarea id="tech-enroll-out" readonly style="min-height:95px;font-size:11px"></textarea>
@@ -123,13 +123,48 @@
     <div class="card" style="margin-top:18px">
       <div class="title">4. Accesos al Panel (Dueño + Técnicos / Socios)</div>
       <div class="row">
-        <div><label>Nombre / Etiqueta</label><input id="pk-label" autocomplete="off" placeholder="Ej: Socio / Técnico" /></div>
+        <div><label>Nombre / Etiqueta</label><input id="pk-label" autocomplete="off" placeholder="Ej: Celular Nuevo / Técnico" /></div>
         <div style="display:flex;align-items:end">
           <button class="btn btn-sec" id="btn-add-passkey" type="button" style="width:100%">Agregar y Guardar en GitHub</button>
         </div>
       </div>
       <div><label>Pegá el JSON de solicitud de Passkey</label><textarea id="pk-json" style="min-height:70px;font-size:11px" placeholder='{"id":"...","spki":"...","alg":-7,...}'></textarea></div>
       <div id="pk-list" style="display:flex;flex-direction:column;gap:6px"></div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <div class="title">5. Traspaso Seguro de Bóveda (Celular Viejo → Celular Nuevo)</div>
+      <div class="row">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <label>Exportar bóveda cifrada (Celular Viejo)</label>
+          <div style="display:flex;gap:8px">
+            <input type="password" id="export-pass" autocomplete="off" placeholder="Frase de traspaso de 1 solo uso" />
+            <button class="btn btn-sec" id="btn-gen-pass" type="button" style="white-space:nowrap">Generar frase</button>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+            <input type="checkbox" id="export-inc-ch" checked style="width:auto;margin:0" />
+            <span>Incluir canales actuales en el paquete cifrado</span>
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" id="btn-export-vault" type="button">Exportar bóveda cifrada</button>
+            <button class="btn btn-sec" id="btn-copy-transfer" type="button">Copiar paquete</button>
+            <button class="btn btn-sec" id="btn-dl-transfer" type="button">Descargar .elct</button>
+          </div>
+          <textarea id="export-out" readonly style="min-height:80px;font-size:11px" placeholder="Paquete cifrado ELCT1..."></textarea>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <label>Importar bóveda cifrada (Celular Nuevo)</label>
+          <input type="password" id="import-pass" autocomplete="off" placeholder="Frase de traspaso de 1 solo uso" />
+          <textarea id="import-in" style="min-height:110px;font-size:11px" placeholder="Pegá acá el paquete ELCT1...."></textarea>
+          <input type="file" id="import-file" accept=".elct,.txt" class="hidden" />
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sec" id="btn-ul-transfer" type="button">Cargar archivo .elct</button>
+            <button class="btn" id="btn-import-vault" type="button">Importar y Guardar en Bóveda</button>
+          </div>
+        </div>
+      </div>
+      <div class="status" id="transfer-status"></div>
     </div>
   </div>
 
@@ -139,6 +174,7 @@
       const LS_CRED = 'chini_webauthn_cred_v2';
       const LS_VAULT = 'chini_webauthn_vault_v2';
       const LS_VAULT_META = 'chini_webauthn_meta_v2';
+      const LS_KEYRING = 'chini_webauthn_keyring_v1';
       const LS_COUNTS = 'chini_webauthn_counts_v1';
       const IDB_NAME = 'chini_vault_db_v1';
       const IDB_STORE = 'vault';
@@ -172,8 +208,17 @@
       const pkJson = document.getElementById('pk-json');
       const pkListEl = document.getElementById('pk-list');
 
+      const exportPass = document.getElementById('export-pass');
+      const exportIncCh = document.getElementById('export-inc-ch');
+      const exportOut = document.getElementById('export-out');
+      const importPass = document.getElementById('import-pass');
+      const importIn = document.getElementById('import-in');
+      const importFile = document.getElementById('import-file');
+      const transferStatus = document.getElementById('transfer-status');
+
       let channels = [];
       let activeVaultKey = null;
+      let activeVaultId = null;
       let previewReady = false;
       let pendingPreviewCode = null;
 
@@ -248,17 +293,23 @@
 
       function normalizePasskeyList(raw) {
         if (!raw) return [];
-        const arr = Array.isArray(raw) ? raw : [raw];
+        const arr = Array.isArray(raw) ? raw : (Array.isArray(raw.passkeys) ? raw.passkeys : [raw]);
         return arr
           .filter(c => c && typeof c.id === 'string' && typeof c.spki === 'string' && typeof c.alg === 'number')
-          .map((c, idx) => ({
-            label: String(c.label || (idx === 0 ? 'Dueño (Principal)' : `Técnico ${idx}`)).trim(),
-            id: c.id.trim(),
-            spki: c.spki.trim(),
-            alg: Number(c.alg),
-            prfEnabled: Boolean(c.prfEnabled),
-            signCount: Number(c.signCount || 0)
-          }));
+          .map((c, idx) => {
+            const item = {
+              label: String(c.label || (idx === 0 ? 'Dueño (Principal)' : `Técnico ${idx}`)).trim(),
+              id: c.id.trim(),
+              spki: c.spki.trim(),
+              alg: Number(c.alg),
+              prfEnabled: Boolean(c.prfEnabled),
+              signCount: Number(c.signCount || 0)
+            };
+            if (c.updatedAt) item.updatedAt = Number(c.updatedAt);
+            if (typeof c.enrollPub === 'string' && c.enrollPub.trim()) item.enrollPub = c.enrollPub.trim();
+            if (c.wrappedVaultKey && typeof c.wrappedVaultKey === 'object') item.wrappedVaultKey = c.wrappedVaultKey;
+            return item;
+          });
       }
 
       let authorizedPasskeys = normalizePasskeyList(CFG.ownerPasskey);
@@ -351,10 +402,18 @@
         return signCount;
       }
 
-      async function deriveVaultKeyFromPrf(prfBytes) {
+      async function deriveLegacyVaultKeyFromPrf(prfBytes) {
         const ikm = await crypto.subtle.importKey('raw', prfBytes, 'HKDF', false, ['deriveKey']);
         return crypto.subtle.deriveKey(
           { name: 'HKDF', hash: 'SHA-256', salt: PRF_SALT, info: new TextEncoder().encode('vault-aes256') },
+          ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+        );
+      }
+
+      async function deriveKekFromPrf(prfBytes) {
+        const ikm = await crypto.subtle.importKey('raw', prfBytes, 'HKDF', false, ['deriveKey']);
+        return crypto.subtle.deriveKey(
+          { name: 'HKDF', hash: 'SHA-256', salt: PRF_SALT, info: new TextEncoder().encode('vault-kek-v2') },
           ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
         );
       }
@@ -365,6 +424,118 @@
           { name: 'PBKDF2', salt, iterations: 300000, hash: 'SHA-256' },
           ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
         );
+      }
+
+      async function generateRandomVaultKey() {
+        const vaultKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+        const vaultId = b64u(crypto.getRandomValues(new Uint8Array(16)));
+        return { vaultKey, vaultId };
+      }
+
+      async function wrapVaultKeyWithKek(vaultKey, kek) {
+        const rawKey = new Uint8Array(await crypto.subtle.exportKey('raw', vaultKey));
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const cipher = new Uint8Array(await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('elchini-keyring-v1') },
+          kek,
+          rawKey
+        ));
+        return { iv: b64u(iv), wrappedKey: b64u(cipher) };
+      }
+
+      async function unwrapVaultKeyWithKek(entry, kek) {
+        const rawKey = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: u8FromB64u(entry.iv), additionalData: new TextEncoder().encode('elchini-keyring-v1') },
+          kek,
+          u8FromB64u(entry.wrappedKey)
+        );
+        return crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      }
+
+      async function wrapVaultKeyForEnrollPub(vaultKey, vaultId, enrollPubB64u) {
+        const rawKey = new Uint8Array(await crypto.subtle.exportKey('raw', vaultKey));
+        const ephKp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+        const peerPub = await crypto.subtle.importKey(
+          'spki',
+          u8FromB64u(enrollPubB64u),
+          { name: 'ECDH', namedCurve: 'P-256' },
+          false,
+          []
+        );
+        const sharedBits = await crypto.subtle.deriveBits({ name: 'ECDH', public: peerPub }, ephKp.privateKey, 256);
+        const ikm = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+        const wrapAes = await crypto.subtle.deriveKey(
+          {
+            name: 'HKDF',
+            hash: 'SHA-256',
+            salt: new TextEncoder().encode('ElChini#WrapSalt-v1'),
+            info: new TextEncoder().encode('elchini-ecdh-wrap-v1')
+          },
+          ikm,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt']
+        );
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const payload = new TextEncoder().encode(JSON.stringify({ k: b64u(rawKey), v: vaultId }));
+        const cipher = new Uint8Array(await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('elchini-wrap-v1') },
+          wrapAes,
+          payload
+        ));
+        const ephSpki = new Uint8Array(await crypto.subtle.exportKey('spki', ephKp.publicKey));
+        return { ephPub: b64u(ephSpki), iv: b64u(iv), data: b64u(cipher) };
+      }
+
+      async function unwrapVaultKeyWithEnrollPriv(wrappedObj, enrollPrivKey) {
+        const ephPub = await crypto.subtle.importKey(
+          'spki',
+          u8FromB64u(wrappedObj.ephPub),
+          { name: 'ECDH', namedCurve: 'P-256' },
+          false,
+          []
+        );
+        const sharedBits = await crypto.subtle.deriveBits({ name: 'ECDH', public: ephPub }, enrollPrivKey, 256);
+        const ikm = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+        const wrapAes = await crypto.subtle.deriveKey(
+          {
+            name: 'HKDF',
+            hash: 'SHA-256',
+            salt: new TextEncoder().encode('ElChini#WrapSalt-v1'),
+            info: new TextEncoder().encode('elchini-ecdh-wrap-v1')
+          },
+          ikm,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['decrypt']
+        );
+        const plain = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: u8FromB64u(wrappedObj.iv), additionalData: new TextEncoder().encode('elchini-wrap-v1') },
+          wrapAes,
+          u8FromB64u(wrappedObj.data)
+        );
+        const parsed = JSON.parse(new TextDecoder().decode(plain));
+        const rawKey = u8FromB64u(parsed.k);
+        const vaultKey = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+        return { vaultKey, vaultId: String(parsed.v || '') || b64u(crypto.getRandomValues(new Uint8Array(16))) };
+      }
+
+      async function loadKeyring() {
+        let kr = null;
+        try { kr = await idbGet('keyring'); } catch {}
+        if (!kr) {
+          try {
+            const raw = localStorage.getItem(LS_KEYRING);
+            if (raw) kr = JSON.parse(raw);
+          } catch {}
+        }
+        if (kr && typeof kr === 'object' && kr.entries && typeof kr.entries === 'object') return kr;
+        return { version: 2, entries: {} };
+      }
+
+      async function saveKeyring(kr) {
+        try { await idbSet('keyring', kr); } catch {}
+        try { localStorage.setItem(LS_KEYRING, JSON.stringify(kr)); } catch {}
       }
 
       function applyVaultData(d) {
@@ -390,39 +561,66 @@
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, activeVaultKey, new TextEncoder().encode(JSON.stringify(data))));
         try {
-          await idbSet('main', { iv, data: enc });
+          await idbSet('main', { vaultId: activeVaultId, iv, data: enc });
           localStorage.removeItem(LS_VAULT);
         } catch (idbErr) {
           try {
             const prev = JSON.parse(localStorage.getItem(LS_VAULT_META) || '{}');
-            localStorage.setItem(LS_VAULT, JSON.stringify({ mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
+            localStorage.setItem(LS_VAULT, JSON.stringify({ vaultId: activeVaultId, mode: prev.mode, salt: prev.salt, iv: b64u(iv), data: b64u(enc) }));
           } catch (lsErr) {
             throw new Error(`No se pudo guardar localmente (IDB: ${idbErr.message || idbErr}; LS: ${lsErr.message || lsErr}).`);
           }
         }
       }
 
-      async function loadVault() {
-        if (!activeVaultKey) return;
+      async function tryReadLocalVaultRaw() {
         let record = null;
         try { record = await idbGet('main'); } catch {}
-
         if (record && record.iv && record.data) {
-          const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(record.iv) }, activeVaultKey, new Uint8Array(record.data));
-          applyVaultData(JSON.parse(new TextDecoder().decode(dec)));
-          return;
+          return {
+            source: 'idb',
+            vaultId: record.vaultId || null,
+            iv: new Uint8Array(record.iv),
+            data: new Uint8Array(record.data)
+          };
+        }
+        const raw = localStorage.getItem(LS_VAULT);
+        if (!raw) return null;
+        const v = JSON.parse(raw);
+        if (!v.data || !v.iv) return null;
+        return {
+          source: 'ls',
+          vaultId: v.vaultId || null,
+          mode: v.mode,
+          salt: v.salt,
+          iv: u8FromB64u(v.iv),
+          data: u8FromB64u(v.data)
+        };
+      }
+
+      async function loadVault() {
+        if (!activeVaultKey) return { status: 'empty' };
+        const rec = await tryReadLocalVaultRaw();
+        if (!rec) return { status: 'empty' };
+
+        if (rec.vaultId && activeVaultId && rec.vaultId !== activeVaultId) {
+          return { status: 'foreign' };
         }
 
-        const raw = localStorage.getItem(LS_VAULT);
-        if (!raw) return;
-        const v = JSON.parse(raw);
-        if (!v.data || !v.iv) return;
-        const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8FromB64u(v.iv) }, activeVaultKey, u8FromB64u(v.data));
-        applyVaultData(JSON.parse(new TextDecoder().decode(dec)));
-        if (v.mode || v.salt) {
-          localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: v.mode, salt: v.salt }));
+        try {
+          const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, activeVaultKey, rec.data);
+          applyVaultData(JSON.parse(new TextDecoder().decode(dec)));
+          if (rec.source === 'ls') {
+            if (rec.mode || rec.salt) {
+              localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: rec.mode, salt: rec.salt }));
+            }
+            await saveVault();
+          }
+          return { status: 'ok' };
+        } catch {
+          // Bóveda local creada con otra Passkey / llave: no bloquear el login
+          return { status: 'foreign' };
         }
-        await saveVault();
       }
 
       function getCandidateCreds() {
@@ -446,7 +644,27 @@
         }
         if (creds.length > 0 && creds.every(c => !c.prfEnabled)) fallbackWrap.classList.remove('hidden');
       }
+
+      async function syncAuthorizedPasskeysFromServer() {
+        try {
+          const res = await fetch(`./owner-auth.json?_=${Date.now()}`, { cache: 'no-store' });
+          if (!res.ok) return;
+          const remoteRaw = await res.json().catch(() => null);
+          const remoteList = normalizePasskeyList(remoteRaw);
+          if (remoteList.length === 0) return;
+
+          const remoteTs = Math.max(0, ...remoteList.map(p => Number(p.updatedAt || 0)));
+          const localTs = Math.max(0, ...authorizedPasskeys.map(p => Number(p.updatedAt || 0)));
+
+          if (remoteTs > localTs || localTs === 0 || authorizedPasskeys.length === 0) {
+            authorizedPasskeys = remoteList;
+            refreshAuthUi();
+          }
+        } catch {}
+      }
+
       refreshAuthUi();
+      const initialAuthSync = syncAuthorizedPasskeysFromServer();
 
       async function createPasskeyMeta() {
         if (!window.PublicKeyCredential) throw new Error('Tu navegador no soporta WebAuthn.');
@@ -473,12 +691,15 @@
       btnRegister.addEventListener('click', async () => {
         authErr.textContent = '';
         try {
+          await syncAuthorizedPasskeysFromServer();
           if (isOwnerLocked()) throw new Error('Registro bloqueado: el panel ya tiene dueño fijado.');
           const meta = await createPasskeyMeta();
           localStorage.setItem(LS_CRED, JSON.stringify(meta));
           localStorage.removeItem(LS_VAULT);
           localStorage.removeItem(LS_VAULT_META);
+          localStorage.removeItem(LS_KEYRING);
           try { await idbSet('main', null); } catch {}
+          try { await idbSet('keyring', null); } catch {}
           if (!meta.prfEnabled) fallbackWrap.classList.remove('hidden');
           btnLogin.classList.remove('hidden');
           authErr.style.color = '#38ef7d';
@@ -493,10 +714,15 @@
         authErr.textContent = '';
         try {
           const meta = await createPasskeyMeta();
+          const ecdhKp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+          const pubSpki = new Uint8Array(await crypto.subtle.exportKey('spki', ecdhKp.publicKey));
+          await idbSet('enroll_priv_' + meta.id, ecdhKp.privateKey);
+          meta.enrollPub = b64u(pubSpki);
+
           techEnrollOut.value = JSON.stringify(meta);
           techEnrollWrap.classList.remove('hidden');
           authErr.style.color = '#38ef7d';
-          authErr.textContent = 'Solicitud generada. Copiala y mandásela al dueño para que te autorice.';
+          authErr.textContent = 'Solicitud generada con llave de traspaso ECDH. Copiala y mandásela al dueño.';
         } catch (e) {
           authErr.style.color = '#ff5c7c';
           authErr.textContent = e.message;
@@ -514,8 +740,11 @@
         authErr.style.color = '#ff5c7c';
         authErr.textContent = '';
         try {
+          await initialAuthSync;
+          await syncAuthorizedPasskeysFromServer();
           const creds = getCandidateCreds();
           if (creds.length === 0) throw new Error('Primero registrá una Passkey.');
+
           const challenge = crypto.getRandomValues(new Uint8Array(32));
           const anyPrf = creds.some(c => c.prfEnabled);
           const assertion = await navigator.credentials.get({
@@ -540,24 +769,120 @@
           }
 
           const prfOut = assertion.getClientExtensionResults()?.prf?.results?.first;
+          const keyring = await loadKeyring();
+          const existingEntry = keyring.entries[credMeta.id] || null;
+
+          let unlockMode = prfOut ? 'prf' : 'pin';
+          let unlockSalt = null;
+          let unlockKek = null;
+
           if (prfOut) {
-            activeVaultKey = await deriveVaultKeyFromPrf(new Uint8Array(prfOut));
+            unlockKek = await deriveKekFromPrf(new Uint8Array(prfOut));
             const prevMeta = JSON.parse(localStorage.getItem(LS_VAULT_META) || localStorage.getItem(LS_VAULT) || '{}');
             localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: 'prf', salt: prevMeta.salt }));
           } else {
             fallbackWrap.classList.remove('hidden');
             const pin = fallbackPin.value;
             if (!pin) throw new Error('Tu dispositivo no usó PRF. Ingresá un PIN local abajo y volvé a tocar Desbloquear.');
-            const existing = JSON.parse(localStorage.getItem(LS_VAULT_META) || localStorage.getItem(LS_VAULT) || '{}');
-            const salt = existing.salt ? u8FromB64u(existing.salt) : crypto.getRandomValues(new Uint8Array(16));
-            activeVaultKey = await deriveVaultKeyFromPin(pin, salt);
-            if (!existing.salt) localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: 'pin', salt: b64u(salt) }));
+            const legacyMeta = JSON.parse(localStorage.getItem(LS_VAULT_META) || localStorage.getItem(LS_VAULT) || '{}');
+            unlockSalt = existingEntry?.salt
+              ? u8FromB64u(existingEntry.salt)
+              : (legacyMeta.salt ? u8FromB64u(legacyMeta.salt) : crypto.getRandomValues(new Uint8Array(16)));
+            unlockKek = await deriveVaultKeyFromPin(pin, unlockSalt);
+            if (!legacyMeta.salt) localStorage.setItem(LS_VAULT_META, JSON.stringify({ mode: 'pin', salt: b64u(unlockSalt) }));
           }
 
-          await loadVault().catch(() => { throw new Error('PIN incorrecto.'); });
+          let vaultStatus = 'empty';
+          let unwrappedFromOwner = false;
+
+          if (existingEntry) {
+            try {
+              activeVaultKey = await unwrapVaultKeyWithKek(existingEntry, unlockKek);
+              activeVaultId = existingEntry.vaultId || null;
+              vaultStatus = (await loadVault()).status;
+            } catch {
+              if (existingEntry.mode === 'pin') {
+                throw new Error('PIN incorrecto.');
+              }
+              const fresh = await generateRandomVaultKey();
+              activeVaultKey = fresh.vaultKey;
+              activeVaultId = fresh.vaultId;
+              const wrapped = await wrapVaultKeyWithKek(activeVaultKey, unlockKek);
+              keyring.entries[credMeta.id] = {
+                vaultId: activeVaultId,
+                mode: unlockMode,
+                ...(unlockSalt ? { salt: b64u(unlockSalt) } : {}),
+                ...wrapped
+              };
+              await saveKeyring(keyring);
+              vaultStatus = (await loadVault()).status;
+            }
+          } else {
+            // Intentar desenvolver llave compartida enviada por el dueño en owner-auth.json
+            if (credMeta.wrappedVaultKey) {
+              try {
+                const enrollPriv = await idbGet('enroll_priv_' + credMeta.id);
+                if (enrollPriv) {
+                  const res = await unwrapVaultKeyWithEnrollPriv(credMeta.wrappedVaultKey, enrollPriv);
+                  activeVaultKey = res.vaultKey;
+                  activeVaultId = res.vaultId;
+                  unwrappedFromOwner = true;
+                }
+              } catch {}
+            }
+
+            if (!activeVaultKey) {
+              // Intentar migrar bóveda legacy previa (cifrada directo con PRF o PIN) sin bloquear si pertenece a otra Passkey
+              let migratedData = null;
+              const rawRec = await tryReadLocalVaultRaw();
+              if (rawRec && !rawRec.vaultId) {
+                try {
+                  const legacyKey = prfOut
+                    ? await deriveLegacyVaultKeyFromPrf(new Uint8Array(prfOut))
+                    : unlockKek;
+                  const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rawRec.iv }, legacyKey, rawRec.data);
+                  migratedData = JSON.parse(new TextDecoder().decode(dec));
+                } catch {
+                  migratedData = null;
+                }
+              }
+
+              const fresh = await generateRandomVaultKey();
+              activeVaultKey = fresh.vaultKey;
+              activeVaultId = fresh.vaultId;
+
+              if (migratedData) {
+                applyVaultData(migratedData);
+                await saveVault();
+                vaultStatus = 'ok';
+              } else if (rawRec) {
+                vaultStatus = 'foreign';
+              }
+            } else {
+              vaultStatus = (await loadVault()).status;
+            }
+
+            const wrapped = await wrapVaultKeyWithKek(activeVaultKey, unlockKek);
+            keyring.entries[credMeta.id] = {
+              vaultId: activeVaultId,
+              mode: unlockMode,
+              ...(unlockSalt ? { salt: b64u(unlockSalt) } : {}),
+              ...wrapped
+            };
+            await saveKeyring(keyring);
+          }
+
           renderPasskeys();
           authScreen.classList.add('hidden');
           panelUi.classList.remove('hidden');
+
+          if (vaultStatus === 'foreign') {
+            pubStatus.textContent = unwrappedFromOwner
+              ? 'Llave compartida vinculada. La bóveda local era de otra Passkey y fue ignorada: importá el traspaso o cargá desde GitHub.'
+              : 'Aviso: la bóveda local pertenece a otra Passkey y fue ignorada. Importá el traspaso cifrado o cargá desde GitHub.';
+          } else if (unwrappedFromOwner && channels.length === 0 && !ghPat.value.trim()) {
+            pubStatus.textContent = 'Passkey y llave maestra vinculadas. Importá tu paquete ELCT1 (sección 5) para traer PAT, Secret y canales.';
+          }
         } catch (e) {
           authErr.textContent = e.message;
         }
@@ -610,6 +935,8 @@
       async function saveOwnerAuthList() {
         const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim();
         if (!repo || !pat) throw new Error('Completá Repo y PAT para guardar los accesos.');
+        const now = Date.now();
+        authorizedPasskeys = authorizedPasskeys.map(p => ({ ...p, updatedAt: now }));
         const bytes = new TextEncoder().encode(JSON.stringify(authorizedPasskeys, null, 2));
         await ghPutBytes(repo, branch, pat, 'owner-auth.json', bytes, 'Update authorized WebAuthn Passkeys');
       }
@@ -621,7 +948,8 @@
           const row = document.createElement('div'); row.className = 'ch-item';
           const info = document.createElement('div'); info.style.display = 'flex'; info.style.alignItems = 'center'; info.style.gap = '8px'; info.style.flexWrap = 'wrap';
           const lbl = document.createElement('span'); lbl.textContent = pk.label || 'Passkey'; lbl.style.fontWeight = '700';
-          const tag = document.createElement('span'); tag.className = 'pill'; tag.textContent = `${pk.prfEnabled ? 'PRF' : 'FIDO2'} · ${pk.id.slice(0, 8)}...`;
+          const tag = document.createElement('span'); tag.className = 'pill';
+          tag.textContent = `${pk.prfEnabled ? 'PRF' : 'FIDO2'} · ${pk.id.slice(0, 8)}...${pk.wrappedVaultKey ? ' · Llave envuelta' : ''}`;
           info.append(lbl, tag);
 
           const bDel = document.createElement('button'); bDel.className = 'btn btn-warn'; bDel.textContent = 'Revocar'; bDel.style.padding = '4px 9px';
@@ -631,7 +959,7 @@
               authorizedPasskeys = authorizedPasskeys.filter(x => x.id !== pk.id);
               renderPasskeys();
               await saveOwnerAuthList();
-              pubStatus.textContent = `Passkey "${pk.label}" revocada en owner-auth.json (~45s en aplicarse).`;
+              pubStatus.textContent = `Passkey "${pk.label}" revocada en owner-auth.json.`;
             } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
           };
           row.append(info, bDel);
@@ -688,6 +1016,50 @@
         return JSON.parse(dec.decode(plain));
       }
 
+      async function encryptTransferPackage(obj, passphrase) {
+        const enc = new TextEncoder();
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const mat = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+        const key = await crypto.subtle.deriveKey(
+          { name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
+          mat, { name: 'AES-GCM', length: 256 }, false, ['encrypt']
+        );
+        const cipher = new Uint8Array(await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-transfer-v1') },
+          key,
+          enc.encode(JSON.stringify(obj))
+        ));
+        return `ELCT1.${b64u(salt)}.${b64u(iv)}.${b64u(cipher)}`;
+      }
+
+      async function decryptTransferPackage(pkgStr, passphrase) {
+        const parts = String(pkgStr || '').trim().split('.');
+        if (parts.length !== 4 || parts[0] !== 'ELCT1') {
+          throw new Error('Formato de paquete inválido (debe empezar con ELCT1.).');
+        }
+        const salt = u8FromB64u(parts[1]);
+        const iv = u8FromB64u(parts[2]);
+        const cipher = u8FromB64u(parts[3]);
+        const enc = new TextEncoder();
+        const mat = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+        const key = await crypto.subtle.deriveKey(
+          { name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
+          mat, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+        );
+        let plain;
+        try {
+          plain = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv, additionalData: enc.encode('elchini-transfer-v1') },
+            key,
+            cipher
+          );
+        } catch {
+          throw new Error('Frase de traspaso incorrecta o paquete alterado.');
+        }
+        return JSON.parse(new TextDecoder().decode(plain));
+      }
+
       async function ghApiJson(url, pat, opts = {}) {
         const r = await fetch(url, {
           cache: 'no-store',
@@ -706,6 +1078,18 @@
           throw e;
         }
         return r.json();
+      }
+
+      async function ghGetFileBytesViaGitData(repo, branch, pat, filePath) {
+        const base = `https://api.github.com/repos/${repo}/git`;
+        const encBranch = branch.split('/').map(encodeURIComponent).join('/');
+        const ref = await ghApiJson(`${base}/ref/heads/${encBranch}?_=${Date.now()}`, pat);
+        const commit = await ghApiJson(`${base}/commits/${ref.object.sha}`, pat);
+        const tree = await ghApiJson(`${base}/trees/${commit.tree.sha}?recursive=1`, pat);
+        const entry = (tree.tree || []).find(t => t.path === filePath && t.type === 'blob');
+        if (!entry) throw new Error(`No se encontró ${filePath} en la rama ${branch}.`);
+        const blob = await ghApiJson(`${base}/blobs/${entry.sha}`, pat);
+        return b64ToU8(blob.content || '');
       }
 
       async function ghGetSha(repo, branch, pat, filePath) {
@@ -817,6 +1201,20 @@
             renderChannels();
             selectChannel(slug);
           }
+
+          if (channels.length === 0) {
+            const ok1 = confirm('¡ADVERTENCIA! Tenés 0 canales cargados.\n\nSi continuás, vas a SOBRESCRIBIR vault.bin en GitHub con una lista VACÍA y vas a borrar todos tus canales publicados.\n\n¿Seguro que querés publicar con 0 canales?');
+            if (!ok1) {
+              pubStatus.textContent = 'Publicación cancelada (0 canales). Cargá primero desde GitHub o importá el traspaso.';
+              return;
+            }
+            const word = prompt('Confirmación extra: escribí VACIO para confirmar que querés pisar vault.bin con 0 canales:');
+            if ((word || '').trim().toUpperCase() !== 'VACIO') {
+              pubStatus.textContent = 'Publicación cancelada. No se modificó vault.bin.';
+              return;
+            }
+          }
+
           const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim(), sec = masterSec.value.trim();
           const domains = normalizeDomainList(domList.value);
           if (!repo || !pat || !sec) throw new Error('Completá Repo, GitHub PAT y Key Secret.');
@@ -834,16 +1232,21 @@
         try {
           const repo = ghRepo.value.trim(), branch = ghBranch.value.trim() || 'main', pat = ghPat.value.trim(), sec = masterSec.value.trim();
           if (!repo || !pat || !sec) throw new Error('Completá Repo, PAT y Key Secret.');
+          pubStatus.textContent = 'Descargando vault.bin desde GitHub...';
           const r = await fetch(`https://api.github.com/repos/${repo}/contents/vault.bin?ref=${encodeURIComponent(branch)}&_=${Date.now()}`, {
             cache: 'no-store',
             headers: { Authorization: `Bearer ${pat}`, Accept: 'application/vnd.github.raw+json' }
           });
+          let rawBuf;
           if (r.status === 404) throw new Error('No se encontró vault.bin todavía.');
-          if (!r.ok) {
+          if (r.status === 403 || r.status === 413) {
+            rawBuf = await ghGetFileBytesViaGitData(repo, branch, pat, 'vault.bin');
+          } else if (!r.ok) {
             const err = await r.json().catch(() => ({}));
             throw new Error(`GitHub GET (${r.status}): ${err.message || 'error al descargar vault.bin.'}`);
+          } else {
+            rawBuf = new Uint8Array(await r.arrayBuffer());
           }
-          const rawBuf = new Uint8Array(await r.arrayBuffer());
           const store = await decryptVaultBin(rawBuf, sec);
           channels = Array.isArray(store.channels) ? store.channels : [];
           if (Array.isArray(store.domains)) domList.value = store.domains.join(', ');
@@ -873,6 +1276,7 @@
           const [clean] = normalizePasskeyList([parsed]);
           if (!clean) throw new Error('JSON de Passkey inválido (falta id, spki o alg).');
           clean.label = pkLabel.value.trim() || `Técnico ${authorizedPasskeys.length + 1}`;
+
           if (authorizedPasskeys.length === 0) {
             const ls = localStorage.getItem(LS_CRED);
             if (ls) authorizedPasskeys = normalizePasskeyList(JSON.parse(ls));
@@ -880,13 +1284,114 @@
           if (authorizedPasskeys.some(x => x.id === clean.id)) {
             throw new Error('Esa Passkey ya está autorizada.');
           }
+
+          if (clean.enrollPub && activeVaultKey) {
+            clean.wrappedVaultKey = await wrapVaultKeyForEnrollPub(activeVaultKey, activeVaultId || '', clean.enrollPub);
+            delete clean.enrollPub;
+          }
+
           authorizedPasskeys.push(clean);
           await saveOwnerAuthList();
           renderPasskeys();
           pkLabel.value = '';
           pkJson.value = '';
-          pubStatus.textContent = `Técnico "${clean.label}" autorizado en owner-auth.json (~45s en aplicarse).`;
+          pubStatus.textContent = `Acceso "${clean.label}" autorizado en owner-auth.json${clean.wrappedVaultKey ? ' con llave envuelta' : ''}.`;
         } catch (e) { pubStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-gen-pass').addEventListener('click', () => {
+        const words = 'alfa,bravo,cielo,delta,eco,faro,gema,halo,isla,jade,kilo,lago,mira,nube,oro,pulso,quark,rio,sol,torre,uva,vela,watti,xeno,yate,zafiro'.split(',');
+        const rnd = crypto.getRandomValues(new Uint32Array(4));
+        const phrase = `${words[rnd[0] % words.length]}-${words[rnd[1] % words.length]}-${words[rnd[2] % words.length]}-${String(rnd[3] % 10000).padStart(4, '0')}`;
+        exportPass.type = 'text';
+        exportPass.value = phrase;
+        transferStatus.textContent = 'Frase de un solo uso generada. Compartila por separado del paquete cifrado.';
+      });
+
+      document.getElementById('btn-export-vault').addEventListener('click', async () => {
+        transferStatus.textContent = '';
+        try {
+          const phrase = exportPass.value.trim();
+          if (phrase.length < 8) throw new Error('Ingresá o generá una frase de traspaso de al menos 8 caracteres.');
+          const payload = {
+            v: 1,
+            createdAt: Date.now(),
+            repo: ghRepo.value.trim(),
+            branch: ghBranch.value.trim() || 'main',
+            pat: ghPat.value.trim(),
+            secret: masterSec.value.trim(),
+            domains: domList.value.trim(),
+            includeChannels: Boolean(exportIncCh.checked),
+            channels: exportIncCh.checked ? channels : []
+          };
+          if (!payload.repo && !payload.pat && !payload.secret) {
+            throw new Error('No hay credenciales cargadas para exportar.');
+          }
+          exportOut.value = await encryptTransferPackage(payload, phrase);
+          transferStatus.textContent = `Paquete ELCT1 generado (${payload.includeChannels ? channels.length + ' canales' : 'solo credenciales'}). Usá la frase una sola vez.`;
+        } catch (e) { transferStatus.textContent = 'Error: ' + e.message; }
+      });
+
+      document.getElementById('btn-copy-transfer').addEventListener('click', async () => {
+        if (!exportOut.value) return;
+        await navigator.clipboard.writeText(exportOut.value);
+        transferStatus.textContent = 'Paquete cifrado ELCT1 copiado al portapapeles.';
+      });
+
+      document.getElementById('btn-dl-transfer').addEventListener('click', () => {
+        if (!exportOut.value) return;
+        const blob = new Blob([exportOut.value], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `chini-traspaso-${Date.now()}.elct`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      });
+
+      document.getElementById('btn-ul-transfer').addEventListener('click', () => importFile.click());
+      importFile.addEventListener('change', async () => {
+        const file = importFile.files?.[0];
+        if (!file) return;
+        importIn.value = (await file.text()).trim();
+        importFile.value = '';
+        transferStatus.textContent = `Archivo "${file.name}" cargado. Ingresá la frase de traspaso y tocá Importar.`;
+      });
+
+      document.getElementById('btn-import-vault').addEventListener('click', async () => {
+        transferStatus.textContent = '';
+        try {
+          const phrase = importPass.value.trim();
+          const pkg = importIn.value.trim();
+          if (!phrase || !pkg) throw new Error('Pegá el paquete ELCT1 e ingresá la frase de traspaso.');
+          const d = await decryptTransferPackage(pkg, phrase);
+
+          if (d.repo) ghRepo.value = d.repo;
+          if (d.branch) ghBranch.value = d.branch;
+          if (d.pat) ghPat.value = d.pat;
+          if (d.secret) masterSec.value = d.secret;
+          if (d.domains) domList.value = d.domains;
+
+          const incomingCh = Array.isArray(d.channels) ? d.channels : [];
+          if (d.includeChannels || incomingCh.length > 0) {
+            if (channels.length > 0 && !confirm(`Ya tenés ${channels.length} canales locales. ¿Reemplazarlos por los ${incomingCh.length} canales importados?`)) {
+              // conservar canales locales si el usuario cancela el reemplazo
+            } else {
+              channels = incomingCh;
+            }
+          }
+
+          renderChannels();
+          await saveVault();
+
+          importPass.value = '';
+          importIn.value = '';
+          exportPass.value = '';
+          exportOut.value = '';
+          exportPass.type = 'password';
+
+          transferStatus.textContent = `¡Bóveda importada y guardada cifrada! (${channels.length} canales). Ya podés cargar o publicar.`;
+          pubStatus.textContent = transferStatus.textContent;
+        } catch (e) { transferStatus.textContent = 'Error: ' + e.message; }
       });
 
       document.getElementById('btn-rotate-now').addEventListener('click', async () => {
